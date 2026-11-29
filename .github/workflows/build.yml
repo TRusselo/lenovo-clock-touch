@@ -1,5 +1,9 @@
 name: Build release plugin
 
+# Kiosk Satellite installs and updates this plugin from the latest stable release, and only accepts
+# the manifest, ZIP and checksum when this workflow uploaded them. Publish a release tagged
+# v<version> (not a draft or prerelease) and let this job attach the three files.
+
 on:
   release:
     types: [published]
@@ -13,6 +17,11 @@ on:
 permissions:
   contents: write
 
+env:
+  ANDROID_PLATFORM: '35'
+  BUILD_TOOLS: '35.0.0'
+  NDK_VERSION: '28.2.13676358'
+
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -24,6 +33,10 @@ jobs:
           INPUT_TAG: ${{ inputs.tag }}
         run: |
           TAG="${EVENT_TAG:-$INPUT_TAG}"
+          if [ -z "$TAG" ]; then
+            echo "No release tag given." >&2
+            exit 1
+          fi
           VERSION="${TAG#v}"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
@@ -32,17 +45,29 @@ jobs:
         with:
           ref: ${{ steps.tag.outputs.tag }}
 
+      - name: Validate release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release view "${{ steps.tag.outputs.tag }}"
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Test and build plugin
-        env:
-          ANDROID_HOME: ${{ env.ANDROID_SDK_ROOT }}
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Install Android platform, build tools and NDK
         run: |
-          python3 tools/test.py
-          python3 tools/build.py --android-platform 35 --version "${{ steps.tag.outputs.version }}"
+          sdkmanager "platforms;android-${ANDROID_PLATFORM}" "build-tools;${BUILD_TOOLS}" "ndk;${NDK_VERSION}"
+          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Test
+        run: python3 tools/test.py
+
+      - name: Build
+        run: python3 tools/build.py --android-platform "${ANDROID_PLATFORM}" --version "${{ steps.tag.outputs.version }}"
 
       - name: Upload release assets
         env:

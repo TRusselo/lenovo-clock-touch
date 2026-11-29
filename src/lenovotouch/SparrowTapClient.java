@@ -69,7 +69,9 @@ public final class SparrowTapClient {
                 return;
             }
             remoteBinder = service;
-            reconnectAttempt = 0;
+            synchronized (SparrowTapClient.this) {
+                reconnectAttempt = 0;
+            }
             try {
                 service.linkToDeath(deathRecipient, 0);
             } catch (RemoteException ignored) {
@@ -81,6 +83,19 @@ public final class SparrowTapClient {
             } catch (Throwable t) {
                 remoteBinder = null;
                 callback.onDisconnected("Failed to register tap listener: " + t.getMessage());
+                scheduleReconnect();
+            }
+        }
+
+        @Override
+        public void onBindingDied(ComponentName name) {
+            // The binding can't recover by itself (for example the OEM app was updated or killed).
+            remoteBinder = null;
+            if (started) {
+                callback.onDisconnected("SparrowService binding died; reconnecting");
+                synchronized (SparrowTapClient.this) {
+                    safeUnbind();
+                }
                 scheduleReconnect();
             }
         }

@@ -2,12 +2,14 @@
 package lenovotouch;
 
 import android.content.Context;
+import android.os.SystemClock;
 import android.view.View;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -23,10 +25,14 @@ import me.jxl.kiosk.plugins.PluginHost;
  *
  * <ul>
  *   <li>Receives hardware single-tap interrupts via {@code SparrowService} (no root required).</li>
- *   <li>Always detects Single, Double, and Triple tap Gesture triggers.</li>
- *   <li>Tunes Bosch BMA253 hardware tap sensitivity (1..10) over /dev/i2c-0 (0x18) using direct access or Magisk SU.</li>
- *   <li>Provides a single live Tap Tester readout on the settings page.</li>
+ *   <li>Detects Single, Double, and Triple tap Gesture triggers.</li>
+ *   <li>With root (Magisk su): keeps the BMA253 tap sensitivity applied, restoring it if Lenovo's
+ *       Things app resets the chip, and ignores taps caused by pressing the screen.</li>
+ *   <li>Provides a live Tap Tester readout on the settings page.</li>
  * </ul>
+ *
+ * <p>Threads: {@code worker} runs tap timing and the SparrowService connection and never blocks.
+ * {@code rootWorker} runs anything that can block on su or the helper process.
  */
 public final class LenovoClockTouchPlugin implements KioskPlugin {
     private static final String CONTEXT_OVERLAY_KEY = "ctx";
@@ -34,24 +40,38 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
         "Configure tap actions in Gestures > Add Gesture > Plugin Trigger (Single tap, Double tap, Triple tap).";
     private static final String TESTER_IDLE =
         "Tap the clock 1, 2, or 3 times to test sensitivity and timing.";
+    private static final long CONNECT_RETRY_MS = 15_000L;
+    private static final int MAX_CONNECT_ATTEMPTS = 6;
+    /** How long a triple tap waits for a late touch report before firing, while the filter is on. */
+    static final long TRIPLE_TAP_GRACE_MS = TouchGuard.DEFAULT_MARGIN_MS / 2;
 
     private volatile PluginHost host;
     private volatile boolean stopping;
     private final Map<String, Object> settings = new ConcurrentHashMap<>();
 
     private ScheduledExecutorService worker;
+    private ExecutorService rootWorker;
     private TapRecognizer recognizer;
     private SparrowTapClient sparrowClient;
-    private Bma253Tuner tuner;
+    private volatile Bma253Tuner tuner;
+    private final TouchGuard touchGuard = new TouchGuard();
 
     private volatile boolean sparrowConnected;
     private volatile String sparrowStatus = "Connecting to SparrowService...";
-    private volatile String tuningStatus = "Checking BMA253 sensitivity...";
+    private volatile String tuningStatus = "Stock sensitivity (Level 7, 375 mg)";
+    private volatile String touchStatus = "";
     private volatile boolean rootSetupVisible;
     private volatile boolean settingsPageOpen;
+    private volatile boolean helperWatchesTouch;
+    private volatile boolean helperTouchRequested;
+    private final AtomicInteger connectAttempts = new AtomicInteger();
+    /** Root settings (level/touch) whose helper start failed; not retried until they change or the plugin restarts. */
+    private volatile String rootFailedFor;
+    private volatile String lastHelperError;
+    private volatile boolean loggedOtherTapEvent;
 
     private final AtomicInteger detectedCounter = new AtomicInteger();
-    private volatile int lastAppliedSensitivity = -1;
+    private final AtomicInteger ignoredCounter = new AtomicInteger();
 
     @Override
     public void start(PluginHost host, Map<String, Object> initial) {
@@ -60,8 +80,14 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
         this.sparrowConnected = false;
         this.settingsPageOpen = false;
         this.rootSetupVisible = false;
-        this.lastAppliedSensitivity = -1;
+        this.helperWatchesTouch = false;
+        this.connectAttempts.set(0);
+        this.rootFailedFor = null;
+        this.lastHelperError = null;
+        this.loggedOtherTapEvent = false;
         this.detectedCounter.set(0);
+        this.ignoredCounter.set(0);
+        touchGuard.reset();
 
         settings.clear();
         if (initial != null) {
@@ -77,17 +103,30 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
             t.setDaemon(true);
             return t;
         });
+        rootWorker = Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "lenovo-clock-touch-root");
+            t.setDaemon(true);
+            return t;
+        });
 
-        recognizer = new TapRecognizer(worker, this::onTapSequenceDetected);
-        tuner = new Bma253Tuner(host);
+        recognizer = new TapRecognizer(worker, new TapRecognizer.Listener() {
+            @Override
+            public void onTapSequence(int count, long[] gapsMs) {
+                onTapSequenceDetected(count, gapsMs, Long.MAX_VALUE);
+            }
+
+            @Override
+            public void onTapSequence(int count, long[] gapsMs, long firstTapMs) {
+                onTapSequenceDetected(count, gapsMs, firstTapMs);
+            }
+        });
 
         applyRecognizerSettings();
+        touchStatus = ignoreScreenTouches() ? "Screen-touch filter starting..." : "";
         publishInitialReadings();
         updateHostStatus();
 
-        // Check/apply hardware sensitivity off the start() callback thread.
-        final int targetSensitivity = sensitivityLevel();
-        worker.execute(() -> applyHardwareSensitivity(targetSensitivity));
+        scheduleRootUpdate();
 
         // Obtain Android Context via a 1x1 invisible transient overlay (public SDK pattern).
         acquireContextAndConnect();
@@ -103,11 +142,7 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
             }
         }
         applyRecognizerSettings();
-
-        final int targetSensitivity = sensitivityLevel();
-        if (targetSensitivity != lastAppliedSensitivity && worker != null && !stopping) {
-            worker.execute(() -> applyHardwareSensitivity(targetSensitivity));
-        }
+        scheduleRootUpdate();
     }
 
     @Override
@@ -135,22 +170,35 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
         if (recognizer != null) {
             recognizer.reset();
         }
-        SparrowTapClient client = sparrowClient;
-        sparrowClient = null;
+        SparrowTapClient client;
+        synchronized (this) {
+            client = sparrowClient;
+            sparrowClient = null;
+        }
         if (client != null) {
             client.stop();
         }
-        ScheduledExecutorService exec = worker;
-        worker = null;
-        if (exec != null) {
-            exec.shutdownNow();
-            try {
-                exec.awaitTermination(300, TimeUnit.MILLISECONDS);
-            } catch (InterruptedException ignored) {
-                Thread.currentThread().interrupt();
-            }
+        // Stop the root helper first: it also unblocks a rootWorker task waiting on su.
+        Bma253Tuner t = tuner;
+        tuner = null;
+        if (t != null) {
+            t.stop();
         }
+        shutdown(rootWorker, 300);
+        rootWorker = null;
+        shutdown(worker, 300);
+        worker = null;
         sparrowConnected = false;
+    }
+
+    private static void shutdown(ExecutorService exec, long waitMs) {
+        if (exec == null) return;
+        exec.shutdownNow();
+        try {
+            exec.awaitTermination(waitMs, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     // --- Context acquisition & SparrowService connection ---
@@ -158,6 +206,7 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
     private void acquireContextAndConnect() {
         final PluginHost h = host;
         if (h == null || stopping) return;
+        connectAttempts.incrementAndGet();
         try {
             h.showOverlay(CONTEXT_OVERLAY_KEY, OverlaySpec.at(OverlaySpec.TOP_LEFT).size(1, 1).touchable(false), new OverlayFactory() {
                 @Override
@@ -165,13 +214,17 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
                     final Context appCtx = context.getApplicationContext();
                     ScheduledExecutorService exec = worker;
                     if (exec != null && !stopping) {
-                        exec.execute(() -> connectSparrow(appCtx));
+                        try {
+                            exec.execute(() -> connectSparrow(appCtx));
+                        } catch (RuntimeException ignored) {
+                            // Plugin is stopping.
+                        }
                     }
                     View v = new View(context);
                     v.post(() -> {
                         try {
                             h.hideOverlay(CONTEXT_OVERLAY_KEY);
-                        } catch (RuntimeException ignored) {
+                        } catch (Throwable ignored) {
                         }
                     });
                     return v;
@@ -182,6 +235,30 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
             publishSensorStatus();
             updateHostStatus();
         }
+        // If KS never builds the overlay (for example the screen was not ready), try again.
+        ScheduledExecutorService exec = worker;
+        if (exec != null && !stopping) {
+            try {
+                exec.schedule(this::retryConnectIfNeeded, CONNECT_RETRY_MS, TimeUnit.MILLISECONDS);
+            } catch (RuntimeException ignored) {
+            }
+        }
+    }
+
+    private void retryConnectIfNeeded() {
+        if (stopping) return;
+        synchronized (this) {
+            if (sparrowClient != null) return;
+        }
+        int attempts = connectAttempts.get();
+        if (attempts >= MAX_CONNECT_ATTEMPTS) {
+            sparrowStatus = "Could not get an Android context from Kiosk Satellite; disable and re-enable the plugin";
+            publishSensorStatus();
+            updateHostStatus();
+            return;
+        }
+        log("SparrowService not connected yet; retrying context overlay (attempt " + (attempts + 1) + ")");
+        acquireContextAndConnect();
     }
 
     private synchronized void connectSparrow(Context appContext) {
@@ -207,11 +284,7 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
 
             @Override
             public void onTap(int rawEvent, long elapsedRealtimeMs) {
-                if (stopping) return;
-                TapRecognizer rec = recognizer;
-                if (rec != null) {
-                    rec.onRawTap(elapsedRealtimeMs);
-                }
+                onRawTap(rawEvent, elapsedRealtimeMs);
             }
         });
         sparrowClient.start();
@@ -219,8 +292,33 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
 
     // --- Tap gesture handling & live Tap Tester ---
 
-    private void onTapSequenceDetected(int count, long[] gapsMs) {
+    private void onRawTap(int rawEvent, long tapMs) {
         if (stopping) return;
+        if (rawEvent != 0) {
+            // Lenovo only enables the chip's single-tap interrupt, and double taps are counted here
+            // from single taps, so a hardware double-tap event would count twice. Log it once.
+            if (!loggedOtherTapEvent) {
+                loggedOtherTapEvent = true;
+                log("Ignoring SparrowService tap event " + rawEvent + " (only single taps are used)");
+            }
+            return;
+        }
+        if (touchFilterActive() && touchGuard.blocksTap(tapMs)) {
+            onTapIgnored();
+            return;
+        }
+        TapRecognizer rec = recognizer;
+        if (rec != null) {
+            rec.onRawTap(tapMs);
+        }
+    }
+
+    private void onTapSequenceDetected(int count, long[] gapsMs, long firstTapMs) {
+        if (stopping) return;
+        if (touchFilterActive() && firstTapMs != Long.MAX_VALUE && touchGuard.touchedSince(firstTapMs)) {
+            onTapIgnored();
+            return;
+        }
         int n = detectedCounter.incrementAndGet();
         String label = TapRecognizer.labelForCount(count);
         String triggerId = TapRecognizer.triggerIdForCount(count);
@@ -229,13 +327,21 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
         String testerText = formatTesterReadout(label, n, gapsMs, suppressGesture);
         publishText("tap_tester", "Tap tester", testerText);
 
-        if (!suppressGesture && triggerId != null) {
+        PluginHost h = host;
+        if (!suppressGesture && triggerId != null && h != null) {
             try {
-                host.fireTrigger(triggerId);
+                h.fireTrigger(triggerId);
             } catch (Throwable t) {
                 log("fireTrigger(" + triggerId + ") failed: " + t.getMessage());
             }
         }
+    }
+
+    private void onTapIgnored() {
+        int n = ignoredCounter.incrementAndGet();
+        String time = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date());
+        publishText("tap_tester", "Tap tester",
+            "Ignored: screen was being touched\n" + time + " · " + n + " ignored since start");
     }
 
     static String formatTesterReadout(String label, int seqNum, long[] gapsMs, long windowMs, boolean paused) {
@@ -261,27 +367,203 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
         return formatTesterReadout(label, seqNum, gapsMs, tapWindowMs(), paused);
     }
 
-    // --- Hardware sensitivity tuning ---
+    // --- Root helper: sensitivity + screen-touch watcher ---
 
-    private void applyHardwareSensitivity(int levelNum) {
+    private boolean touchFilterActive() {
+        return ignoreScreenTouches() && helperWatchesTouch;
+    }
+
+    private void scheduleRootUpdate() {
+        ExecutorService exec = rootWorker;
+        if (exec == null || stopping) return;
+        try {
+            exec.execute(this::updateRootHelper);
+        } catch (RuntimeException ignored) {
+            // Stopping.
+        }
+    }
+
+    /** Runs on rootWorker. Starts, updates or stops the helper to match the settings. */
+    private void updateRootHelper() {
         if (stopping) return;
-        Bma253Sensitivity.Level level = Bma253Sensitivity.forLevel(levelNum);
-        lastAppliedSensitivity = level.level;
+        Bma253Sensitivity.Level level = Bma253Sensitivity.forLevel(sensitivityLevel());
+        boolean wantTouch = ignoreScreenTouches();
+        boolean wantRoot = !level.isStock() || wantTouch;
+        String rootKey = level.level + "/" + wantTouch;
+        Bma253Tuner current = tuner;
 
-        Bma253Tuner.Result res = tuner.apply(level);
-        tuningStatus = res.message;
-        log("BMA253 sensitivity -> " + res.message);
+        if (current != null && current.isRunning()) {
+            if (!wantRoot) {
+                // Put the chip back to stock before letting go of root.
+                current.set(level);
+                sleepQuietly(300);
+                stopTuner(current);
+                tuningStatus = level.summary();
+                touchStatus = "";
+                hideRootSetup();
+                publishSensorStatus();
+                updateHostStatus();
+                return;
+            }
+            if (wantTouch == helperTouchRequested) {
+                current.set(level);
+                return;
+            }
+            stopTuner(current);
+        } else if (current != null) {
+            stopTuner(current);
+        }
 
-        if (res.rootRequired) {
-            rootSetupVisible = true;
-            publishText("root_setup", "Root (SU) setup for sensitivity", Bma253Tuner.ROOT_SETUP_INSTRUCTIONS);
-        } else if (rootSetupVisible) {
+        if (!wantRoot) {
+            rootFailedFor = null;
+            tuningStatus = level.summary();
+            touchStatus = "";
+            hideRootSetup();
+            publishSensorStatus();
+            updateHostStatus();
+            return;
+        }
+        if (rootKey.equals(rootFailedFor)) {
+            // Root already failed for these settings; only a change to them (or a restart) retries su.
+            return;
+        }
+        rootFailedFor = null;
+        lastHelperError = null;
+
+        tuningStatus = "Starting root helper (approve Kiosk Satellite in Magisk if asked)...";
+        touchStatus = wantTouch ? "Screen-touch filter starting..." : "";
+        publishSensorStatus();
+        Bma253Tuner next = new Bma253Tuner(host, new TunerListener(wantTouch, rootKey));
+        tuner = next;
+        setHelperWatchesTouch(false);
+        helperTouchRequested = wantTouch;
+        try {
+            next.start(level, wantTouch);
+        } catch (InterruptedException e) {
+            next.stop();
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private void stopTuner(Bma253Tuner t) {
+        t.stop();
+        if (tuner == t) tuner = null;
+        setHelperWatchesTouch(false);
+        touchGuard.reset();
+    }
+
+    private void setHelperWatchesTouch(boolean watching) {
+        helperWatchesTouch = watching;
+        applyTapGrace();
+    }
+
+    /** While the touch filter is live, triple taps wait briefly so a late touch report can still cancel them. */
+    private void applyTapGrace() {
+        TapRecognizer rec = recognizer;
+        if (rec != null) {
+            rec.setMaxTapGraceMs(touchFilterActive() ? TRIPLE_TAP_GRACE_MS : 0L);
+        }
+    }
+
+    private static void sleepQuietly(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private final class TunerListener implements Bma253Tuner.Listener {
+        private final boolean watchTouch;
+        private final String rootKey;
+
+        TunerListener(boolean watchTouch, String rootKey) {
+            this.watchTouch = watchTouch;
+            this.rootKey = rootKey;
+        }
+
+        @Override
+        public void onApplied(Bma253Sensitivity.Level level, boolean wrote) {
+            if (stopping) return;
+            lastHelperError = null;
+            rootFailedFor = null;
+            tuningStatus = level.summary() + " [root]";
+            log("BMA253 sensitivity -> " + level.summary() + (wrote ? " (written)" : " (already set)"));
+            hideRootSetup();
+            publishSensorStatus();
+            updateHostStatus();
+        }
+
+        @Override
+        public void onReapplied(Bma253Sensitivity.Level level) {
+            if (stopping) return;
+            lastHelperError = null;
+            tuningStatus = level.summary() + " [root, restored after a Lenovo reset]";
+            log("BMA253 config was reset by the Things app; restored " + level.summary());
+            publishSensorStatus();
+        }
+
+        @Override
+        public void onError(String message) {
+            if (stopping) return;
+            tuningStatus = message + "; sensitivity may not be applied, retrying every "
+                + (Bma253Cli.CHECK_INTERVAL_MS / 1000) + " s";
+            if (!message.equals(lastHelperError)) {
+                lastHelperError = message;
+                log("Root helper: " + message);
+            }
+            publishSensorStatus();
+        }
+
+        @Override
+        public void onTouchAvailable(boolean available, String detail) {
+            if (stopping) return;
+            setHelperWatchesTouch(available && watchTouch);
+            touchStatus = available ? "Screen-touch filter on" : "Screen-touch filter unavailable (" + detail + "), retrying";
+            if (!available) touchGuard.reset();
+            publishSensorStatus();
+        }
+
+        @Override
+        public void onTouch(boolean down) {
+            touchGuard.onTouch(down, SystemClock.elapsedRealtime());
+        }
+
+        @Override
+        public void onFailed(boolean rootDenied, String message) {
+            if (stopping) return;
+            setHelperWatchesTouch(false);
+            touchGuard.reset();
+            rootFailedFor = rootKey;
+            boolean sensitivityWanted = !Bma253Sensitivity.forLevel(sensitivityLevel()).isStock();
+            if (!sensitivityWanted) {
+                tuningStatus = Bma253Sensitivity.forLevel(Bma253Sensitivity.DEFAULT_LEVEL).summary();
+            } else if (rootDenied) {
+                tuningStatus = message + " — using stock 375 mg (Level 7)";
+            } else {
+                tuningStatus = message + "; sensitivity is no longer kept";
+            }
+            touchStatus = !watchTouch ? ""
+                : rootDenied ? "Screen-touch filter needs root"
+                : "Screen-touch filter off (" + message + ")";
+            log("Root helper: " + message);
+            // The setup card is for sensitivity; a stock clock without root just loses the touch filter.
+            if (rootDenied && sensitivityWanted) {
+                rootSetupVisible = true;
+                publishText("root_setup", "Root (SU) setup", Bma253Tuner.ROOT_SETUP_INSTRUCTIONS);
+            } else {
+                hideRootSetup();
+            }
+            publishSensorStatus();
+            updateHostStatus();
+        }
+    }
+
+    private void hideRootSetup() {
+        if (rootSetupVisible) {
             rootSetupVisible = false;
             removeText("root_setup");
         }
-
-        publishSensorStatus();
-        updateHostStatus();
     }
 
     // --- Settings helpers & readings ---
@@ -291,6 +573,7 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
         if (rec != null) {
             rec.configure(tapWindowMs(), TapRecognizer.DEFAULT_MAX_TAPS);
         }
+        applyTapGrace();
     }
 
     private int sensitivityLevel() {
@@ -310,47 +593,59 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
         return !(v instanceof Boolean) || (Boolean) v;
     }
 
+    private boolean ignoreScreenTouches() {
+        Object v = settings.get("ignoreScreenTouches");
+        return !(v instanceof Boolean) || (Boolean) v;
+    }
+
     private void publishInitialReadings() {
         publishSensorStatus();
         publishText("tap_tester", "Tap tester", TESTER_IDLE);
     }
 
     private void publishSensorStatus() {
-        publishText("sensor_status", "Sensor & sensitivity", sparrowStatus + " · " + tuningStatus);
+        String touch = touchStatus;
+        publishText("sensor_status", "Sensor & sensitivity",
+            sparrowStatus + " · " + tuningStatus + (touch.isEmpty() ? "" : " · " + touch));
+        PluginHost h = host;
+        if (h == null || stopping) return;
         try {
             String tileLevel = sparrowConnected ? "on" : "warn";
             String tileText = sparrowConnected
                 ? "Ready (sensitivity " + sensitivityLevel() + "/10)"
                 : sparrowStatus;
-            host.publishStatusTile("tap_sensor", "Clock Tap", tileLevel, tileText);
+            h.publishStatusTile("tap_sensor", "Clock Tap", tileLevel, tileText);
         } catch (Throwable ignored) {
         }
     }
 
     private void updateHostStatus() {
-        if (stopping) return;
+        PluginHost h = host;
+        if (stopping || h == null) return;
         try {
             if (sparrowConnected) {
-                host.status("Ready — " + SETUP_NOTE, false);
+                h.status("Ready — " + SETUP_NOTE, false);
             } else {
-                host.status(sparrowStatus, false);
+                h.status(sparrowStatus, false);
             }
         } catch (Throwable ignored) {
         }
     }
 
     private void publishText(String key, String name, String value) {
-        if (stopping) return;
+        PluginHost h = host;
+        if (stopping || h == null) return;
         try {
-            host.publishTextSensor(key, name, value);
+            h.publishTextSensor(key, name, value);
         } catch (Throwable ignored) {
         }
     }
 
     private void removeText(String key) {
-        if (stopping) return;
+        PluginHost h = host;
+        if (stopping || h == null) return;
         try {
-            host.removeTextSensor(key);
+            h.removeTextSensor(key);
         } catch (Throwable ignored) {
         }
     }

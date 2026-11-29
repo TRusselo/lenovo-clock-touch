@@ -6,9 +6,24 @@ A [Kiosk Satellite](https://kiosksatellite.com) plugin for the **Lenovo Smart Cl
 
 - **Single, Double, and Triple tap gesture triggers** (`Single tap`, `Double tap`, `Triple tap`)
 - **Zero-root tap detection** via the clock's pre-installed Android Things OEM service (`com.google.android.things.sparrow.oem/.SparrowService`)
-- **Configurable hardware tap sensitivity (1–10)** tuning the Bosch BMA253 accelerometer over `/dev/i2c-0` (`0x18`)
+- **Configurable hardware tap sensitivity (1–10)** tuning the Bosch BMA253 accelerometer over `/dev/i2c-0` (`0x18`), restored automatically if Lenovo's Things app resets the chip
+- **Screen-touch filter**: ignores taps caused by pressing the screen (on by default, needs root)
 - **Configurable tap timing window** (`150–1000 ms`, default `450 ms`) for detecting 2nd and 3rd taps
 - **Live Tap Tester** on the plugin settings page showing `Tap Detected: Single`, `Double`, or `Triple` with inter-tap timing
+
+## Installation
+
+Use the button below to open the plugin in your Kiosk Satellite, review it and choose **Trust and install**:
+
+[![Install in Kiosk Satellite](https://kiosksatellite.com/img/badges/plugin-add.svg)](https://kiosksatellite.com/redirect/plugin/?repository=TRusselo/lenovo-clock-touch)
+
+Or open **Settings > Plugin Manager**, add a plugin from a repository and enter `TRusselo/lenovo-clock-touch`. New plugins start disabled; turn **Lenovo Clock Touch** on from its row.
+
+### Updates
+
+Kiosk Satellite checks this repository's latest release a minute after it starts and every 12 hours. When there is a newer version the plugin's row shows **New version**; tap **check for updates**, review it and choose **Trust and update**. Your settings are kept. Updates never install on their own.
+
+Only repository installs get updates. If you installed a ZIP from **Developer Tools > Install from ZIP**, uninstall it (this deletes its settings) and install from the repository once.
 
 ## Assigning Tap Actions
 
@@ -26,18 +41,31 @@ Open the **Lenovo Clock Touch** settings page:
 - Tap the top of the clock 1, 2, or 3 times — **Tap Tester** displays `Tap Detected: Single`, `Double`, or `Triple` along with the tap gap timing.
 - By default, **Pause gestures while testing on this page** keeps your mapped gestures from firing while the settings page is open.
 
-## Enabling Root (SU) for Sensitivity Tuning
+## Screen-Touch Filter
 
-Tap detection works out of the box at stock Lenovo sensitivity (`375 mg`, level `7`) without root.
+A firm press on the screen can shake the clock enough to register as a tap. With **Ignore taps from touching the screen** on (the default), taps that happen while the screen is touched, or within 300 ms of a touch, are ignored. The Tap Tester shows `Ignored: screen was being touched` when this happens.
 
-Changing the BMA253 hardware tap sensitivity requires root (SU) enabled for Kiosk Satellite in Magisk:
+The filter reads the touchscreen (`/dev/input/event1`), which only root can open, so it needs root (below). Without root, taps still work, just without the filter: the status reads `Screen-touch filter needs root` and no root setup card is shown unless you also changed the sensitivity. If root is refused, the plugin doesn't ask again until you change the sensitivity or the filter setting, or restart the plugin.
+
+While the filter is on, a triple tap fires 150 ms after the third tap instead of at once, so a touch report that arrives late can still cancel it. Single and double taps are not delayed.
+
+## Enabling Root (SU)
+
+Tap detection works out of the box at stock Lenovo sensitivity (`375 mg`, level `7`) without root. Root (SU) is needed to change the sensitivity and for the screen-touch filter. Shizuku is not used.
+
+The plugin runs one small root helper while it is enabled (one Magisk "granted" toast per start). It keeps your sensitivity applied, restores it if Lenovo's Things app resets the chip, and reports screen touches. It exits when the plugin stops.
+
+Clocks set up with the installer are already rooted, but Kiosk Satellite still has to be allowed in Magisk. To allow it by hand:
 
 1. **KS Settings > App Launcher > Enable App Launcher**
 2. **Edit Apps > enable Magisk**
 3. Enable **Return Automatically when untouched** and set time to **30 seconds**
 4. Open **KS slideout menu > Apps > Magisk > SU > + (add) > Kiosk Satellite > BACK** (top right)
 5. Wait **30 seconds** to return to KS
+   - If the timeout doesn't work or you get stuck, pull the power to reboot.
 6. Return **Return Automatically** and **time** settings to how you choose.
+
+Levels 1–8 and 10 keep Lenovo's ±4g accelerometer range. Level 9 (`188 mg`) needs ±2g, which is the only way the chip can do that threshold.
 
 ## Building
 
@@ -48,7 +76,11 @@ python3 tools/test.py
 python3 tools/build.py
 ```
 
-The built package is written to `dist/lenovo-clock-touch-<version>.zip` and can be installed locally via **Settings > Plugin Manager > Developer Tools > Install from ZIP**.
+The built package is written to `dist/lenovo-clock-touch-<version>.zip` and can be installed locally via **Settings > Plugin Manager > Developer Tools > Install from ZIP** (for testing; ZIP installs don't get updates).
+
+## Releasing
+
+Publish a GitHub release tagged `v<version>` (for example `v0.2.0`), not a draft or prerelease. The **Build release plugin** workflow tests and builds the tagged source with the Android SDK and NDK and attaches `kiosk-satellite-plugin.json`, the ZIP and its `.sha256`. Kiosk Satellite only accepts those files when the workflow uploaded them, so don't attach them by hand. To rebuild an existing release, run the workflow manually with its tag.
 
 ## License
 
