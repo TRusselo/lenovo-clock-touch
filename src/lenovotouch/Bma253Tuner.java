@@ -47,6 +47,40 @@ public final class Bma253Tuner {
         void onError(String message);
         /** The helper could not start or stopped. {@code rootDenied} means su was missing or refused. */
         void onFailed(boolean rootDenied, String message);
+
+        /** Accelerometer polling started ({@code available}) or failed with {@code detail}. */
+        default void onMotionAvailable(boolean available, String detail) {}
+        /** Strong motion at helper time {@code tMs} (elapsedRealtime): taps around then are suspect. */
+        default void onStrongMotion(long tMs) {}
+        default void onSlam(long tMs, int peakMg) {}
+        default void onShake(long tMs) {}
+        /** A pose change. {@code initial} is the pose found at start, which is not a gesture. */
+        default void onPose(MotionRecognizer.Pose pose, long tMs, boolean initial) {}
+        /** Live reading while streaming, in milli-g, chip axes; {@code maxMg} is the peak |a| since the last one. */
+        default void onAccel(int xMg, int yMg, int zMg, int maxMg) {}
+        /** Answer to {@link #capture()}: the still gravity vector in milli-g, or {@code null} if not still. */
+        default void onCapture(int[] gravityMg) {}
+        /** Answer to {@link #rotate}: the display reached {@code requested}, or is at {@code actual}. */
+        default void onRotation(int requested, boolean ok, int actual) {}
+        /** Android's rotation settings were put back as they were before the plugin changed them. */
+        default void onRotationRestored() {}
+    }
+
+    /** Motion settings passed to the helper at start and with {@link #sendMotion}. */
+    public static final class MotionConfig {
+        public final boolean enabled;
+        public final int slamMg;
+        public final int[] uprightMg;
+
+        public MotionConfig(boolean enabled, int slamMg, int[] uprightMg) {
+            this.enabled = enabled;
+            this.slamMg = slamMg;
+            this.uprightMg = uprightMg.clone();
+        }
+
+        String args() {
+            return (enabled ? " 1 " : " 0 ") + slamMg + " " + uprightMg[0] + " " + uprightMg[1] + " " + uprightMg[2];
+        }
     }
 
     private final PluginHost host;
@@ -69,7 +103,7 @@ public final class Bma253Tuner {
     }
 
     /** Starts the helper. Blocks up to {@link #READY_TIMEOUT_MS} while su (and any Magisk prompt) answers. */
-    public void start(Bma253Sensitivity.Level level, boolean watchTouch) throws InterruptedException {
+    public void start(Bma253Sensitivity.Level level, boolean watchTouch, MotionConfig motion) throws InterruptedException {
         final Process p;
         synchronized (this) {
             if (proc != null || closing) return;
@@ -87,7 +121,7 @@ public final class Bma253Tuner {
             String script = "export CLASSPATH=" + shellQuote(pkgPath)
                 + "; exec /system/bin/app_process /system/bin lenovotouch.Bma253Cli "
                 + shellQuote(libPath) + " serve " + level.rangeReg + " " + level.int9Reg
-                + (watchTouch ? " 1" : " 0");
+                + (watchTouch ? " 1" : " 0") + motion.args();
             String su = findSu();
             try {
                 p = new ProcessBuilder(su, "-c", script).redirectErrorStream(true).start();
@@ -121,6 +155,44 @@ public final class Bma253Tuner {
         level = next;
         try {
             stdin.write(("set " + next.rangeReg + " " + next.int9Reg + "\n").getBytes(StandardCharsets.US_ASCII));
+            stdin.flush();
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** Sends the motion settings to the running helper (cheap; the helper only applies changes). */
+    public boolean sendMotion(MotionConfig m) {
+        return send("slam " + m.slamMg)
+            && send("upright " + m.uprightMg[0] + " " + m.uprightMg[1] + " " + m.uprightMg[2])
+            && send(m.enabled ? "motion 1" : "motion 0");
+    }
+
+    /** Turns the live {@code accel} lines on or off (for the settings page). */
+    public boolean setStreaming(boolean on) {
+        return send(on ? "stream 1" : "stream 0");
+    }
+
+    /** Locks Android's rotation to {@code rotation} (0-3); the result comes to {@link Listener#onRotation}. */
+    public boolean rotate(int rotation) {
+        return send("rotate " + rotation);
+    }
+
+    /** Puts Android's rotation settings back as they were before {@link #rotate}. */
+    public boolean restoreRotation() {
+        return send("rotate restore");
+    }
+
+    /** Asks for the current still gravity vector; the answer comes to {@link Listener#onCapture}. */
+    public boolean capture() {
+        return send("capture");
+    }
+
+    private synchronized boolean send(String line) {
+        if (proc == null || stdin == null) return false;
+        try {
+            stdin.write((line + "\n").getBytes(StandardCharsets.US_ASCII));
             stdin.flush();
             return true;
         } catch (Throwable t) {
@@ -188,6 +260,9 @@ public final class Bma253Tuner {
                     listener.onTouchAvailable(true, "");
                 } else if (line.startsWith("touch-unavailable")) {
                     listener.onTouchAvailable(false, line.substring("touch-unavailable".length()).trim());
+                } else if (line.startsWith("motion ") || line.startsWith("pose ") || line.startsWith("accel ")
+                        || line.startsWith("capture") || line.startsWith("motion-") || line.startsWith("rotation")) {
+                    handleMotionLine(line);
                 } else if (line.startsWith("error ")) {
                     // su worked, so a failed first apply must not wait for the ready timeout.
                     ready = true;
@@ -211,6 +286,55 @@ public final class Bma253Tuner {
         }
     }
 
+    private void handleMotionLine(String line) {
+        String[] p = line.split("\\s+");
+        try {
+            switch (p[0]) {
+                case "motion-ready":
+                    listener.onMotionAvailable(true, "");
+                    return;
+                case "motion-unavailable":
+                    listener.onMotionAvailable(false, p.length > 1 ? p[1] : "");
+                    return;
+                case "motion":
+                    if (p.length < 3) return;
+                    long t = Long.parseLong(p[2]);
+                    if ("strong".equals(p[1])) listener.onStrongMotion(t);
+                    else if ("slam".equals(p[1])) listener.onSlam(t, p.length > 3 ? Integer.parseInt(p[3]) : 0);
+                    else if ("shake".equals(p[1])) listener.onShake(t);
+                    return;
+                case "pose": {
+                    if (p.length < 3) return;
+                    MotionRecognizer.Pose pose = MotionRecognizer.Pose.fromWire(p[1]);
+                    if (pose != null) listener.onPose(pose, Long.parseLong(p[2]), p.length > 3 && "initial".equals(p[3]));
+                    return;
+                }
+                case "accel":
+                    if (p.length < 5) return;
+                    listener.onAccel(Integer.parseInt(p[1]), Integer.parseInt(p[2]), Integer.parseInt(p[3]), Integer.parseInt(p[4]));
+                    return;
+                case "capture":
+                    if (p.length < 4) return;
+                    listener.onCapture(new int[] { Integer.parseInt(p[1]), Integer.parseInt(p[2]), Integer.parseInt(p[3]) });
+                    return;
+                case "rotation":
+                    if (p.length < 3) return;
+                    listener.onRotation(Integer.parseInt(p[1]), "ok".equals(p[2]),
+                        p.length > 3 ? Integer.parseInt(p[3]) : Integer.parseInt(p[1]));
+                    return;
+                case "rotation-restored":
+                    listener.onRotationRestored();
+                    return;
+                case "capture-failed":
+                    listener.onCapture(null);
+                    return;
+                default:
+            }
+        } catch (NumberFormatException ignored) {
+            // Malformed line: ignore it.
+        }
+    }
+
     /** Parses "{@code <word> <range> <int9> ...}" into a level, falling back to the last level sent. */
     private Bma253Sensitivity.Level levelFrom(String line) {
         String[] parts = line.split("\\s+");
@@ -229,7 +353,7 @@ public final class Bma253Tuner {
         String[] parts = line.split("\\s+");
         String what = parts.length > 1 ? parts[1] : "";
         String code = parts.length > 2 ? parts[2] : "";
-        if ("bad-set".equals(what)) return "Root helper rejected a sensitivity command";
+        if ("bad-set".equals(what) || "bad-command".equals(what)) return "Root helper rejected a command";
         return "BMA253 I2C error" + (code.isEmpty() ? "" : " (" + code + ")")
             + ("check".equals(what) ? " while checking the chip" : "");
     }

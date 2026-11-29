@@ -3,11 +3,11 @@
   "apiVersion": 1,
   "id": "lenovo-clock-touch",
   "name": "Lenovo Clock Touch",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "minAndroidSdk": 26,
   "minAppVersion": "2026.11.25",
   "entryClass": "lenovotouch.LenovoClockTouchPlugin",
-  "description": "Exposes single, double, and triple taps detected by the Lenovo Smart Clock Gen 1 accelerometer (Bosch BMA253) as Kiosk Satellite gesture triggers, with configurable sensitivity, multi-tap timing, a screen-touch filter, and a live tap tester. Configure tap actions in Settings > Gestures > Add Gesture > Plugin Trigger.",
+  "description": "Exposes taps, slams, shakes and position changes (face down, left side, right side) detected by the Lenovo Smart Clock Gen 1 accelerometer (Bosch BMA253) as Kiosk Satellite gesture triggers, with configurable tap sensitivity, screen rotation when stood on a side, multi-tap timing, a screen-touch filter, and a live tester. Configure actions in Settings > Gestures > Add Gesture > Plugin Trigger.",
   "author": "TRusselo",
   "license": "MIT",
   "capabilities": [
@@ -27,6 +27,26 @@
     {
       "id": "tripleTap",
       "title": "Triple tap"
+    },
+    {
+      "id": "slam",
+      "title": "Slam"
+    },
+    {
+      "id": "shake",
+      "title": "Shake"
+    },
+    {
+      "id": "faceDown",
+      "title": "Face down"
+    },
+    {
+      "id": "leftSide",
+      "title": "Left side"
+    },
+    {
+      "id": "rightSide",
+      "title": "Right side"
     }
   ],
   "commands": [],
@@ -63,6 +83,65 @@
       "description": "Needs root. A firm press on the screen can also register as a tap; this ignores taps while the screen is touched and for 300 ms after."
     },
     {
+      "key": "motionGestures",
+      "type": "boolean",
+      "title": "Motion gestures",
+      "group": "Motion Gestures",
+      "default": true,
+      "description": "Needs root. Slam, Shake, Face down, Left side and Right side triggers. Taps caused by a slam or shake are ignored."
+    },
+    {
+      "key": "slamStrength",
+      "type": "number",
+      "title": "Slam strength",
+      "group": "Motion Gestures",
+      "default": 1.9,
+      "min": 1.5,
+      "max": 3.5,
+      "step": 0.1,
+      "unit": "g",
+      "description": "How hard a slam (pick the clock up and bring it down) must hit. Lower it if slams are missed. Taps never count as slams, however hard.",
+      "visibleWhen": {
+        "key": "motionGestures",
+        "equals": true
+      }
+    },
+    {
+      "key": "uprightReference",
+      "type": "string",
+      "title": "Upright position",
+      "group": "Motion Gestures",
+      "default": "",
+      "description": "Set with the button below (x,y,z in milli-g). Leave empty for the clock standing on its own stand.",
+      "visibleWhen": {
+        "key": "motionGestures",
+        "equals": true
+      }
+    },
+    {
+      "key": "screenRotation",
+      "type": "boolean",
+      "title": "Rotate screen when stood on its side",
+      "group": "Screen Rotation",
+      "default": false,
+      "description": "Needs root, and Kiosk Satellite's Screen orientation set to Automatic (Settings > Screen). Standing the clock on the chosen side turns the screen to portrait; back on its base it returns to landscape. That side's gesture trigger stays in the Gestures list but no longer fires."
+    },
+    {
+      "key": "rotationSide",
+      "type": "select",
+      "title": "Rotate when",
+      "group": "Screen Rotation",
+      "default": "Left side down",
+      "options": [
+        "Left side down",
+        "Right side down"
+      ],
+      "visibleWhen": {
+        "key": "screenRotation",
+        "equals": true
+      }
+    },
+    {
       "key": "pauseGesturesInTester",
       "type": "boolean",
       "title": "Pause gestures while testing on this page",
@@ -84,8 +163,22 @@
       "title": "Tap Tester",
       "readingsTitle": "Live Result",
       "readings": [
-        "text_sensor.tap_tester"
+        "text_sensor.tap_tester",
+        "text_sensor.motion_live"
       ]
+    }
+  ],
+  "buttons": [
+    {
+      "id": "setUpright",
+      "title": "Set current position as upright",
+      "label": "Set",
+      "group": "Motion Gestures",
+      "description": "Stand the clock the way it normally sits, leave it still for a second, then press Set.",
+      "visibleWhen": {
+        "key": "motionGestures",
+        "equals": true
+      }
     }
   ]
 }
