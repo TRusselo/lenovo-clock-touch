@@ -892,7 +892,13 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
         return !(v instanceof Boolean) || (Boolean) v;
     }
 
+    static final String SINGLE_TAP_CAUTION =
+        "⚠ Use Single tap with caution: it can fire by accident. Bumping the clock, putting something down "
+        + "on the table, a door slamming or pressing the screen hard can register as one tap. Map Single tap "
+        + "only to something harmless, and use Double or Triple tap for anything that matters.";
+
     private void publishInitialReadings() {
+        publishText("single_tap_caution", "Single tap caution", SINGLE_TAP_CAUTION);
         publishSensorStatus();
         publishText("tap_tester", "Tap tester", TESTER_IDLE);
     }

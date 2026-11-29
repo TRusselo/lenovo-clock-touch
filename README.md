@@ -42,6 +42,9 @@ Only repository installs get updates. If you installed a ZIP from **Developer To
 
 ## Assigning Tap Actions
 
+> [!WARNING]
+> **Use Single tap with caution: it can fire by accident.** Bumping the clock, putting something down on the table, a door slamming or pressing the screen hard can register as one tap. Map Single tap only to something harmless, and use Double or Triple tap for anything that matters.
+
 This plugin uses Kiosk Satellite's native Gesture triggers:
 
 1. Enable **Lenovo Clock Touch** in **Settings > Plugin Manager**.
