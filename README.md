@@ -88,6 +88,7 @@ Turn on **Rotate screen when stood on its side** and pick **Left side down** or 
 
 - **Set Kiosk Satellite's Screen orientation to Automatic** (Settings > Screen). A forced orientation there overrides the plugin; the status then says `Screen rotation blocked`.
 - The chosen side's gesture trigger stays in the Gestures list (plugin triggers are fixed in the manifest) but doesn't fire while rotation is on.
+- The clock installer (`lck`) locks landscape the same way (`accelerometer_rotation 0`, `user_rotation 1`), so Kiosk Satellite on Automatic plus this plugin stays in landscape when the clock is upright.
 - The plugin sets Android's rotation through root (`accelerometer_rotation 0`, `user_rotation 1` for landscape, `2` for left side down, `0` for right side down) and puts back the values it found when rotation is turned off or the plugin stops.
 - With Kiosk Satellite on Automatic and rotation off, Android decides the orientation itself. Clocks set up with the root/KS installer stay in landscape; if yours comes up in portrait, set Kiosk Satellite back to Landscape when you don't use rotation.
 

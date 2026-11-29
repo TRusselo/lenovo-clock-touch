@@ -42,7 +42,7 @@ final class ScreenRotator {
         if (rotation < 0 || rotation > 3) return;
         if (!changed) {
             origAccel = get("accelerometer_rotation");
-            origUser = get("user_rotation");
+            origUser = originalUserRotation(origAccel, get("user_rotation"));
             changed = true;
             out.emit("rotation-saved " + origAccel + " " + origUser);
         }
@@ -55,6 +55,18 @@ final class ScreenRotator {
         }
         int actual = displayRotation();
         out.emit("rotation " + rotation + (actual == rotation ? " ok" : " blocked " + actual));
+    }
+
+    /**
+     * The {@code user_rotation} to restore later. A rotation lock that isn't landscape is almost
+     * certainly a portrait lock this plugin left behind (a helper killed before it could restore),
+     * so landscape is put back instead. The clock installer locks landscape the same way (0, 1).
+     */
+    static String originalUserRotation(String accel, String user) {
+        if ("0".equals(accel) && user != null && !Integer.toString(RotationPolicy.LANDSCAPE).equals(user)) {
+            return Integer.toString(RotationPolicy.LANDSCAPE);
+        }
+        return user;
     }
 
     /** Puts back the values found before the first change. Safe to call repeatedly. */

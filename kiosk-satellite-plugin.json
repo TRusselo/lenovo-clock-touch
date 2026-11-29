@@ -3,7 +3,7 @@
   "apiVersion": 1,
   "id": "lenovo-clock-touch",
   "name": "Lenovo Clock Touch",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "minAndroidSdk": 26,
   "minAppVersion": "2026.11.25",
   "entryClass": "lenovotouch.LenovoClockTouchPlugin",

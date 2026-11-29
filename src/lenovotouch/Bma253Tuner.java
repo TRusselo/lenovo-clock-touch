@@ -25,6 +25,9 @@ public final class Bma253Tuner {
     /** Long enough for someone to answer a Magisk prompt. Magisk's default prompt timeout is about 10 s. */
     static final long READY_TIMEOUT_MS = 20_000L;
     private static final long EXIT_WAIT_MS = 400L;
+    /** After a rotation change the helper puts Android's rotation back as it exits: give it time. */
+    private static final long EXIT_WAIT_ROTATED_MS = 1500L;
+    private volatile boolean rotationChanged;
 
     public static final String ROOT_SETUP_INSTRUCTIONS =
         "Sensitivity changes and the screen-touch filter need root (SU) for Kiosk Satellite:\n"
@@ -176,6 +179,7 @@ public final class Bma253Tuner {
 
     /** Locks Android's rotation to {@code rotation} (0-3); the result comes to {@link Listener#onRotation}. */
     public boolean rotate(int rotation) {
+        rotationChanged = true;
         return send("rotate " + rotation);
     }
 
@@ -227,7 +231,7 @@ public final class Bma253Tuner {
         }
         if (p != null) {
             try {
-                if (!p.waitFor(EXIT_WAIT_MS, TimeUnit.MILLISECONDS)) {
+                if (!p.waitFor(rotationChanged ? EXIT_WAIT_ROTATED_MS : EXIT_WAIT_MS, TimeUnit.MILLISECONDS)) {
                     kill(p);
                 }
             } catch (InterruptedException e) {

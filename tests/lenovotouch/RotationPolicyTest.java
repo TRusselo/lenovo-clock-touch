@@ -24,6 +24,13 @@ public final class RotationPolicyTest {
         assert (RotationPolicy.LEFT_SIDE_DOWN + 2) % 4 == RotationPolicy.RIGHT_SIDE_DOWN;
         assert RotationPolicy.LEFT_SIDE_DOWN % 2 == 0 && RotationPolicy.LANDSCAPE % 2 == 1;
 
+        // Saved originals: a leftover portrait lock is restored as landscape; anything else as found.
+        assert "1".equals(ScreenRotator.originalUserRotation("0", "0"));
+        assert "1".equals(ScreenRotator.originalUserRotation("0", "2"));
+        assert "1".equals(ScreenRotator.originalUserRotation("0", "1"));
+        assert "0".equals(ScreenRotator.originalUserRotation("1", "0"));   // auto-rotate on: keep as found
+        assert ScreenRotator.originalUserRotation(null, null) == null;
+
         // Upright is not a gesture.
         assert LenovoClockTouchPlugin.triggerIdForPose(Pose.UPRIGHT) == null;
         assert "leftSide".equals(LenovoClockTouchPlugin.triggerIdForPose(Pose.LEFT_SIDE));
