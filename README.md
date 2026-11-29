@@ -1,6 +1,10 @@
 # Lenovo Clock Touch
 
-A [Kiosk Satellite](https://kiosksatellite.com) plugin for the **Lenovo Smart Clock Gen 1** (`sparrow`, MT8167S) that exposes accelerometer-detected taps on the device as Kiosk Satellite **Gesture triggers**, with configurable sensitivity, multi-tap timing, and a live tap tester.
+A [Kiosk Satellite](https://kiosksatellite.com) plugin for the **Lenovo Smart Clock Gen 1** (`sparrow`, MT8167S) that exposes accelerometer-detected taps on the device as Kiosk Satellite **Gesture triggers**, with configurable sensitivity, multi-tap timing, a screen-touch filter, and a live tap tester.
+
+[![Install in Kiosk Satellite](https://kiosksatellite.com/img/badges/plugin-add.svg)](https://kiosksatellite.com/redirect/plugin/?repository=TRusselo/lenovo-clock-touch)
+
+Install link: <https://kiosksatellite.com/redirect/plugin/?repository=TRusselo/lenovo-clock-touch>
 
 ## Features
 
@@ -13,11 +17,20 @@ A [Kiosk Satellite](https://kiosksatellite.com) plugin for the **Lenovo Smart Cl
 
 ## Installation
 
-Use the button below to open the plugin in your Kiosk Satellite, review it and choose **Trust and install**:
+### Install button (Recommended)
+
+Use the button below to open Lenovo Clock Touch in your Kiosk Satellite, review it and choose **Trust and install**.
 
 [![Install in Kiosk Satellite](https://kiosksatellite.com/img/badges/plugin-add.svg)](https://kiosksatellite.com/redirect/plugin/?repository=TRusselo/lenovo-clock-touch)
 
-Or open **Settings > Plugin Manager**, add a plugin from a repository and enter `TRusselo/lenovo-clock-touch`. New plugins start disabled; turn **Lenovo Clock Touch** on from its row.
+Link: <https://kiosksatellite.com/redirect/plugin/?repository=TRusselo/lenovo-clock-touch>
+
+### Manual
+
+1. Open **Settings > Plugin Manager** in Kiosk Satellite and turn on **Enable Plugins**.
+2. Choose **Add plugin**, paste `https://github.com/TRusselo/lenovo-clock-touch` and choose **Preview**.
+3. Review the plugin and choose **Trust and install**.
+4. New plugins start disabled: turn **Lenovo Clock Touch** on from its row.
 
 ### Updates
 
