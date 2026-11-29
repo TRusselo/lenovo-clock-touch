@@ -3,7 +3,7 @@
   "apiVersion": 1,
   "id": "lenovo-clock-touch",
   "name": "Lenovo Clock Touch",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "minAndroidSdk": 26,
   "minAppVersion": "2026.11.25",
   "entryClass": "lenovotouch.LenovoClockTouchPlugin",
@@ -18,7 +18,7 @@
   "triggers": [
     {
       "id": "singleTap",
-      "title": "Single tap"
+      "title": "Single tap (can fire by accident)"
     },
     {
       "id": "doubleTap",
@@ -60,7 +60,7 @@
       "min": 1,
       "max": 10,
       "step": 1,
-      "description": "1 = firmest tap, 10 = lightest tap (7 = stock 375 mg). Needs root for anything but 7."
+      "description": "1 = firmest tap, 10 = lightest tap (7 = stock 375 mg). Needs root for anything but 7. Single tap can also fire by accident (bumps, a hard screen press), so map it only to something harmless."
     },
     {
       "key": "tapWindowMs",
@@ -155,6 +155,7 @@
       "title": "Tap Detection",
       "readingsTitle": "Sensor",
       "readings": [
+        "text_sensor.single_tap_caution",
         "text_sensor.sensor_status",
         "text_sensor.root_setup"
       ]

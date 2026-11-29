@@ -42,6 +42,8 @@ public final class PluginLifecycleTest {
         plugin.start(host, init);
         assert host.textSensors.containsKey("sensor_status");
         assert host.textSensors.containsKey("tap_tester");
+        assert host.textSensors.get("single_tap_caution").contains("caution");
+        assert LenovoClockTouchPlugin.SINGLE_TAP_CAUTION.length() <= 512;
         assert !host.textSensors.containsKey("tap_details");
 
         // Opening settings page resets tester to idle prompt.
