@@ -13,7 +13,8 @@ import java.nio.charset.StandardCharsets;
  * <pre>
  *   CLASSPATH=&lt;plugin.jar&gt; app_process /system/bin lenovotouch.Bma253Cli &lt;libbma253.so&gt; get
  *   CLASSPATH=&lt;plugin.jar&gt; app_process /system/bin lenovotouch.Bma253Cli &lt;libbma253.so&gt; set &lt;range&gt; &lt;int9&gt;
- *   CLASSPATH=&lt;plugin.jar&gt; app_process /system/bin lenovotouch.Bma253Cli &lt;libbma253.so&gt; serve &lt;range&gt; &lt;int9&gt; &lt;touch 0|1&gt;
+ *   CLASSPATH=&lt;plugin.jar&gt; app_process /system/bin lenovotouch.Bma253Cli &lt;libbma253.so&gt; serve &lt;range&gt; &lt;int9&gt; &lt;touch 0|1&gt; [&lt;motion 0|1&gt; &lt;slamMg&gt; &lt;uprightX&gt; &lt;uprightY&gt; &lt;uprightZ&gt;]
+ *   CLASSPATH=&lt;plugin.jar&gt; app_process /system/bin lenovotouch.Bma253Cli &lt;libbma253.so&gt; motiontest &lt;seconds&gt; [periodMs]
  * </pre>
  *
  * <p>{@code serve} is what the plugin runs. It stays up while the plugin runs and:
@@ -23,8 +24,10 @@ import java.nio.charset.StandardCharsets;
  *       Things app reset it, printing {@code reapplied ...};</li>
  *   <li>if touch is 1, prints {@code touch 1} / {@code touch 0} as fingers go down and up, and if the
  *       touchscreen goes away, tries to open it again every {@value #TOUCH_RETRY_MS} ms;</li>
- *   <li>reads {@code set <range> <int9>} and {@code quit} from stdin, and exits when stdin closes,
- *       so it never outlives the plugin.</li>
+ *   <li>if motion is 1, polls the accelerometer and prints motion and pose lines ({@link MotionWatcher});</li>
+ *   <li>reads {@code set <range> <int9>}, {@code motion 0|1}, {@code stream 0|1}, {@code slam <mg>},
+ *       {@code upright <x> <y> <z>}, {@code capture} and {@code quit} from stdin, and exits when
+ *       stdin closes, so it never outlives the plugin.</li>
  * </ul>
  */
 public final class Bma253Cli {
@@ -36,6 +39,7 @@ public final class Bma253Cli {
     private static volatile int targetRange;
     private static volatile int targetInt9;
     private static PrintStream out;
+    private static MotionWatcher motion;
 
     public static void main(String[] args) {
         if (args.length < 2) {
@@ -66,7 +70,15 @@ public final class Bma253Cli {
                 System.out.println("ok " + range + " " + int9);
                 System.exit(0);
             } else if ("serve".equals(args[1]) && args.length >= 5) {
-                serve(Integer.decode(args[2]), Integer.decode(args[3]), "1".equals(args[4]));
+                boolean withMotion = args.length >= 6 && "1".equals(args[5]);
+                motion = new MotionWatcher(Bma253Cli::emit, MotionWatcher.DEFAULT_PERIOD_MS);
+                if (args.length >= 10) {
+                    motion.setSlamMg(Integer.decode(args[6]));
+                    motion.setUpright(Integer.decode(args[7]), Integer.decode(args[8]), Integer.decode(args[9]));
+                }
+                serve(Integer.decode(args[2]), Integer.decode(args[3]), "1".equals(args[4]), withMotion);
+            } else if ("motiontest".equals(args[1]) && args.length >= 3) {
+                motionTest(Integer.decode(args[2]), args.length >= 4 ? Integer.decode(args[3]) : MotionWatcher.DEFAULT_PERIOD_MS);
             } else {
                 System.err.println("invalid command");
                 System.exit(2);
@@ -81,7 +93,28 @@ public final class Bma253Cli {
         return Math.min(125, Math.max(1, -negErrno));
     }
 
-    private static void serve(int range, int int9, boolean touch) {
+    /** Prints motion lines and |a| for a while, without touching the chip config. For testing on a clock. */
+    private static void motionTest(int seconds, int periodMs) throws InterruptedException {
+        out = new PrintStream(System.out, true);
+        long t0 = android.os.SystemClock.elapsedRealtime();
+        motion = new MotionWatcher(line -> {
+            if (line.startsWith("accel ")) {
+                String[] p = line.split(" ");
+                double x = Integer.parseInt(p[1]) / 1000.0, y = Integer.parseInt(p[2]) / 1000.0, z = Integer.parseInt(p[3]) / 1000.0;
+                line = line + String.format(java.util.Locale.US, " |a|=%.3f max=%.3f",
+                    Math.sqrt(x * x + y * y + z * z), Integer.parseInt(p[4]) / 1000.0);
+            }
+            emit(String.format(java.util.Locale.US, "%8.2f %s", (android.os.SystemClock.elapsedRealtime() - t0) / 1000.0, line));
+        }, periodMs);
+        motion.setStreaming(true);
+        motion.setStreamEveryMs(0);
+        motion.start();
+        Thread.sleep(seconds * 1000L);
+        motion.stop();
+        System.exit(0);
+    }
+
+    private static void serve(int range, int int9, boolean touch, boolean withMotion) {
         out = new PrintStream(System.out, true);
         targetRange = range;
         targetInt9 = int9;
@@ -91,6 +124,10 @@ public final class Bma253Cli {
             emit("error apply " + rc);
         } else {
             emit("ready " + range + " " + int9 + (rc == 1 ? " wrote" : " kept"));
+        }
+
+        if (withMotion) {
+            motion.start();
         }
 
         Thread stdin = new Thread(Bma253Cli::readCommands, "bma253-stdin");
@@ -182,6 +219,31 @@ public final class Bma253Cli {
                 String[] p = line.trim().split("\\s+");
                 if (p.length == 1 && "quit".equals(p[0])) {
                     break;
+                }
+                if (p.length == 2 && "motion".equals(p[0])) {
+                    if ("1".equals(p[1])) motion.start(); else motion.stop();
+                    continue;
+                }
+                if (p.length == 2 && "stream".equals(p[0])) {
+                    motion.setStreaming("1".equals(p[1]));
+                    continue;
+                }
+                if (p.length == 1 && "capture".equals(p[0])) {
+                    motion.capture();
+                    continue;
+                }
+                try {
+                    if (p.length == 2 && "slam".equals(p[0])) {
+                        motion.setSlamMg(Integer.decode(p[1]));
+                        continue;
+                    }
+                    if (p.length == 4 && "upright".equals(p[0])) {
+                        motion.setUpright(Integer.decode(p[1]), Integer.decode(p[2]), Integer.decode(p[3]));
+                        continue;
+                    }
+                } catch (NumberFormatException e) {
+                    emit("error bad-command");
+                    continue;
                 }
                 if (p.length == 3 && "set".equals(p[0])) {
                     try {

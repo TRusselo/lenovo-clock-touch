@@ -31,6 +31,7 @@
 #define BMA253_EXPECTED_CHIPID 0xFA
 #define BMA253_REG_PMU_RANGE 0x0F
 #define BMA253_REG_INT_9 0x2B
+#define BMA253_REG_ACCD_X_LSB 0x02
 #define RANGE_MASK 0x0F
 #define INT9_MASK 0xDF /* bit 5 is reserved */
 
@@ -141,6 +142,51 @@ Java_lenovotouch_Bma253Native_nativeApplyConfig(JNIEnv *env, jclass clazz, jint 
     (void)env;
     (void)clazz;
     return (jint)apply_config(range, int9, 0);
+}
+
+/* --- Acceleration (read only) --- */
+
+/* Opens the bus for repeated sample reads, after checking the chip ID. Returns the fd or -errno. */
+JNIEXPORT jint JNICALL
+Java_lenovotouch_Bma253Native_nativeOpenAccel(JNIEnv *env, jclass clazz) {
+    (void)env;
+    (void)clazz;
+    return (jint)open_bma253();
+}
+
+/* Reads REG_PMU_RANGE through an fd from nativeOpenAccel. Returns the value or -errno. */
+JNIEXPORT jint JNICALL
+Java_lenovotouch_Bma253Native_nativeReadRange(JNIEnv *env, jclass clazz, jint fd) {
+    (void)env;
+    (void)clazz;
+    return (jint)i2c_read_reg(fd, BMA253_REG_PMU_RANGE);
+}
+
+/*
+ * Reads X, Y and Z in one transfer (0x02..0x07), so the three axes come from the same chip
+ * update. Data is 12-bit, left-justified, two's complement. Fills out[0..2] with the signed
+ * 12-bit counts and returns 0, or -errno.
+ */
+JNIEXPORT jint JNICALL
+Java_lenovotouch_Bma253Native_nativeReadAccel(JNIEnv *env, jclass clazz, jint fd, jintArray out) {
+    (void)clazz;
+    uint8_t reg = BMA253_REG_ACCD_X_LSB;
+    uint8_t buf[6] = {0};
+    struct i2c_msg msgs[2] = {
+        { .addr = BMA253_I2C_ADDR, .flags = 0, .len = 1, .buf = &reg },
+        { .addr = BMA253_I2C_ADDR, .flags = I2C_M_RD, .len = 6, .buf = buf },
+    };
+    struct i2c_rdwr_ioctl_data xfer = { .msgs = msgs, .nmsgs = 2 };
+    if (ioctl(fd, I2C_RDWR, &xfer) != 2) {
+        return (jint)-errno;
+    }
+    jint v[3];
+    for (int i = 0; i < 3; i++) {
+        int16_t word = (int16_t)(((uint16_t)buf[2 * i + 1] << 8) | (buf[2 * i] & 0xF0));
+        v[i] = (jint)(word >> 4);
+    }
+    (*env)->SetIntArrayRegion(env, out, 0, 3, v);
+    return 0;
 }
 
 /* --- Touchscreen (read only) --- */

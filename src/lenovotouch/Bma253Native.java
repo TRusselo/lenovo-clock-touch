@@ -46,10 +46,39 @@ public final class Bma253Native {
         nativeClose(fd);
     }
 
+    /** Opens the bus for repeated sample reads. Returns the fd or {@code -errno}. */
+    public static int openAccel() {
+        return nativeOpenAccel();
+    }
+
+    /** Reads REG_PMU_RANGE (0x0F) through an fd from {@link #openAccel}. Returns it or {@code -errno}. */
+    public static int readRange(int fd) {
+        return nativeReadRange(fd);
+    }
+
+    /** Reads X, Y, Z as signed 12-bit counts into {@code out[0..2]}. Returns 0 or {@code -errno}. */
+    public static int readAccel(int fd, int[] out) {
+        return nativeReadAccel(fd, out);
+    }
+
+    /** Counts per g for a REG_PMU_RANGE value (12-bit data), or 0 if unknown. */
+    public static int countsPerG(int rangeReg) {
+        switch (rangeReg & 0x0F) {
+            case 0x03: return 1024;
+            case 0x05: return 512;
+            case 0x08: return 256;
+            case 0x0C: return 128;
+            default: return 0;
+        }
+    }
+
     private static native int nativeReadConfig();
     private static native int nativeWriteConfig(int rangeReg, int int9Reg);
     private static native int nativeApplyConfig(int rangeReg, int int9Reg);
     private static native int nativeOpenTouch();
     private static native int nativeWaitTouch(int fd, int timeoutMs);
     private static native void nativeClose(int fd);
+    private static native int nativeOpenAccel();
+    private static native int nativeReadRange(int fd);
+    private static native int nativeReadAccel(int fd, int[] out);
 }

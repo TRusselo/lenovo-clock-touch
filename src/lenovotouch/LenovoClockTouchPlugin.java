@@ -55,11 +55,18 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
     private SparrowTapClient sparrowClient;
     private volatile Bma253Tuner tuner;
     private final TouchGuard touchGuard = new TouchGuard();
+    private final MotionGuard motionGuard = new MotionGuard();
 
     private volatile boolean sparrowConnected;
     private volatile String sparrowStatus = "Connecting to SparrowService...";
     private volatile String tuningStatus = "Stock sensitivity (Level 7, 375 mg)";
     private volatile String touchStatus = "";
+    private volatile String motionStatus = "";
+    private volatile boolean helperWatchesMotion;
+    private volatile MotionRecognizer.Pose currentPose;
+    private volatile String lastMotionText = "";
+    private volatile String pendingUprightRun;
+    private final AtomicInteger motionCounter = new AtomicInteger();
     private volatile boolean rootSetupVisible;
     private volatile boolean settingsPageOpen;
     private volatile boolean helperWatchesTouch;
@@ -88,6 +95,12 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
         this.detectedCounter.set(0);
         this.ignoredCounter.set(0);
         touchGuard.reset();
+        motionGuard.reset();
+        this.helperWatchesMotion = false;
+        this.currentPose = null;
+        this.lastMotionText = "";
+        this.pendingUprightRun = null;
+        this.motionCounter.set(0);
 
         settings.clear();
         if (initial != null) {
@@ -123,6 +136,7 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
 
         applyRecognizerSettings();
         touchStatus = ignoreScreenTouches() ? "Screen-touch filter starting..." : "";
+        motionStatus = motionGestures() ? "Motion gestures starting..." : "";
         publishInitialReadings();
         updateHostStatus();
 
@@ -157,10 +171,43 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
         if ("settings.page".equals(event)) {
             boolean open = payload != null && Boolean.TRUE.equals(payload.get("open"));
             settingsPageOpen = open;
+            Bma253Tuner t = tuner;
+            if (t != null) t.setStreaming(open && helperWatchesMotion);
             if (open) {
                 publishText("tap_tester", "Tap tester", TESTER_IDLE);
                 publishSensorStatus();
+            } else {
+                removeText("motion_live");
             }
+        } else if ("settings.button".equals(event) && payload != null
+                && "setUpright".equals(payload.get("id"))) {
+            Object run = payload.get("run");
+            setUprightFromCurrent(run == null ? null : run.toString());
+        }
+    }
+
+    /** "Set current position as upright": asks the helper for the still gravity vector and saves it. */
+    private void setUprightFromCurrent(String run) {
+        Bma253Tuner t = tuner;
+        if (t == null || !helperWatchesMotion) {
+            setupResult(run, "error", "Motion gestures need to be on and running (they need root).");
+            return;
+        }
+        pendingUprightRun = run;
+        setupResult(run, "running", "Hold the clock still...");
+        if (!t.capture()) {
+            pendingUprightRun = null;
+            setupResult(run, "error", "The root helper is not running.");
+        }
+    }
+
+    private void setupResult(String run, String state, String message) {
+        PluginHost h = host;
+        if (run == null || h == null) return;
+        try {
+            h.setupResult(run, state, message);
+        } catch (Throwable ignored) {
+            // Older Kiosk Satellite without setup controls.
         }
     }
 
@@ -304,7 +351,11 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
             return;
         }
         if (touchFilterActive() && touchGuard.blocksTap(tapMs)) {
-            onTapIgnored();
+            onTapIgnored("screen was being touched");
+            return;
+        }
+        if (helperWatchesMotion && motionGuard.blocksTap(tapMs)) {
+            onTapIgnored("the clock was slammed or shaken");
             return;
         }
         TapRecognizer rec = recognizer;
@@ -316,7 +367,11 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
     private void onTapSequenceDetected(int count, long[] gapsMs, long firstTapMs) {
         if (stopping) return;
         if (touchFilterActive() && firstTapMs != Long.MAX_VALUE && touchGuard.touchedSince(firstTapMs)) {
-            onTapIgnored();
+            onTapIgnored("screen was being touched");
+            return;
+        }
+        if (helperWatchesMotion && firstTapMs != Long.MAX_VALUE && motionGuard.motionSince(firstTapMs)) {
+            onTapIgnored("the clock was slammed or shaken");
             return;
         }
         int n = detectedCounter.incrementAndGet();
@@ -337,11 +392,49 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
         }
     }
 
-    private void onTapIgnored() {
+    private void onTapIgnored(String why) {
         int n = ignoredCounter.incrementAndGet();
         String time = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date());
         publishText("tap_tester", "Tap tester",
-            "Ignored: screen was being touched\n" + time + " · " + n + " ignored since start");
+            "Ignored tap: " + why + "\n" + time + " · " + n + " ignored since start");
+    }
+
+    /** Reports a slam, shake or pose change: tester readout plus the gesture trigger. */
+    private void onMotionGesture(String triggerId, String label) {
+        if (stopping || !motionGestures()) return;
+        int n = motionCounter.incrementAndGet();
+        boolean suppress = settingsPageOpen && pauseGesturesInTester();
+        String text = formatMotionReadout(label, n, currentPose, suppress);
+        lastMotionText = text;
+        publishText("tap_tester", "Tap tester", text);
+        PluginHost h = host;
+        if (!suppress && h != null) {
+            try {
+                h.fireTrigger(triggerId);
+            } catch (Throwable t) {
+                log("fireTrigger(" + triggerId + ") failed: " + t.getMessage());
+            }
+        }
+    }
+
+    static String formatMotionReadout(String label, int seqNum, MotionRecognizer.Pose pose, boolean paused) {
+        String time = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date());
+        StringBuilder sb = new StringBuilder();
+        sb.append("Gesture Detected: ").append(label).append('\n');
+        sb.append('#').append(seqNum).append(" · ").append(time);
+        if (pose != null) sb.append(" · position ").append(pose.label);
+        if (paused) sb.append(" (gestures paused)");
+        return sb.toString();
+    }
+
+    static String triggerIdForPose(MotionRecognizer.Pose pose) {
+        switch (pose) {
+            case UPRIGHT: return "upright";
+            case FACE_DOWN: return "faceDown";
+            case LEFT_SIDE: return "leftSide";
+            case RIGHT_SIDE: return "rightSide";
+            default: return null;
+        }
     }
 
     static String formatTesterReadout(String label, int seqNum, long[] gapsMs, long windowMs, boolean paused) {
@@ -388,8 +481,10 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
         if (stopping) return;
         Bma253Sensitivity.Level level = Bma253Sensitivity.forLevel(sensitivityLevel());
         boolean wantTouch = ignoreScreenTouches();
-        boolean wantRoot = !level.isStock() || wantTouch;
-        String rootKey = level.level + "/" + wantTouch;
+        boolean wantMotion = motionGestures();
+        boolean wantRoot = !level.isStock() || wantTouch || wantMotion;
+        String rootKey = level.level + "/" + wantTouch + "/" + wantMotion;
+        Bma253Tuner.MotionConfig motion = motionConfig();
         Bma253Tuner current = tuner;
 
         if (current != null && current.isRunning()) {
@@ -400,6 +495,7 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
                 stopTuner(current);
                 tuningStatus = level.summary();
                 touchStatus = "";
+                motionStatus = "";
                 hideRootSetup();
                 publishSensorStatus();
                 updateHostStatus();
@@ -407,6 +503,18 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
             }
             if (wantTouch == helperTouchRequested) {
                 current.set(level);
+                current.sendMotion(motion);
+                if (!wantMotion && helperWatchesMotion) {
+                    helperWatchesMotion = false;
+                    motionGuard.reset();
+                    motionStatus = "";
+                    applyTapGrace();
+                    publishSensorStatus();
+                } else if (wantMotion && !helperWatchesMotion) {
+                    motionStatus = "Motion gestures starting...";
+                    publishSensorStatus();
+                }
+                current.setStreaming(settingsPageOpen && wantMotion);
                 return;
             }
             stopTuner(current);
@@ -418,6 +526,7 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
             rootFailedFor = null;
             tuningStatus = level.summary();
             touchStatus = "";
+            motionStatus = "";
             hideRootSetup();
             publishSensorStatus();
             updateHostStatus();
@@ -432,13 +541,15 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
 
         tuningStatus = "Starting root helper (approve Kiosk Satellite in Magisk if asked)...";
         touchStatus = wantTouch ? "Screen-touch filter starting..." : "";
+        motionStatus = wantMotion ? "Motion gestures starting..." : "";
         publishSensorStatus();
         Bma253Tuner next = new Bma253Tuner(host, new TunerListener(wantTouch, rootKey));
         tuner = next;
         setHelperWatchesTouch(false);
         helperTouchRequested = wantTouch;
         try {
-            next.start(level, wantTouch);
+            next.start(level, wantTouch, motion);
+            if (settingsPageOpen && wantMotion) next.setStreaming(true);
         } catch (InterruptedException e) {
             next.stop();
             Thread.currentThread().interrupt();
@@ -448,8 +559,14 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
     private void stopTuner(Bma253Tuner t) {
         t.stop();
         if (tuner == t) tuner = null;
+        helperWatchesMotion = false;
+        motionGuard.reset();
         setHelperWatchesTouch(false);
         touchGuard.reset();
+    }
+
+    private Bma253Tuner.MotionConfig motionConfig() {
+        return new Bma253Tuner.MotionConfig(motionGestures(), (int) Math.round(slamStrengthG() * 1000), uprightMg());
     }
 
     private void setHelperWatchesTouch(boolean watching) {
@@ -461,7 +578,7 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
     private void applyTapGrace() {
         TapRecognizer rec = recognizer;
         if (rec != null) {
-            rec.setMaxTapGraceMs(touchFilterActive() ? TRIPLE_TAP_GRACE_MS : 0L);
+            rec.setMaxTapGraceMs(touchFilterActive() || helperWatchesMotion ? TRIPLE_TAP_GRACE_MS : 0L);
         }
     }
 
@@ -532,9 +649,17 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
         @Override
         public void onFailed(boolean rootDenied, String message) {
             if (stopping) return;
+            helperWatchesMotion = false;
+            motionGuard.reset();
             setHelperWatchesTouch(false);
             touchGuard.reset();
             rootFailedFor = rootKey;
+            motionStatus = !motionGestures() ? ""
+                : rootDenied ? "Motion gestures need root"
+                : "Motion gestures off (" + message + ")";
+            String run = pendingUprightRun;
+            pendingUprightRun = null;
+            setupResult(run, "error", message);
             boolean sensitivityWanted = !Bma253Sensitivity.forLevel(sensitivityLevel()).isStock();
             if (!sensitivityWanted) {
                 tuningStatus = Bma253Sensitivity.forLevel(Bma253Sensitivity.DEFAULT_LEVEL).summary();
@@ -556,6 +681,77 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
             }
             publishSensorStatus();
             updateHostStatus();
+        }
+
+        @Override
+        public void onMotionAvailable(boolean available, String detail) {
+            if (stopping) return;
+            helperWatchesMotion = available && motionGestures();
+            if (!available) motionGuard.reset();
+            motionStatus = !motionGestures() ? ""
+                : available ? "Motion gestures on"
+                : "Motion gestures unavailable (" + detail + "), retrying";
+            applyTapGrace();
+            publishSensorStatus();
+        }
+
+        @Override
+        public void onStrongMotion(long tMs) {
+            motionGuard.onStrongMotion(tMs);
+        }
+
+        @Override
+        public void onSlam(long tMs, int peakMg) {
+            log("Slam (peak " + peakMg + " mg)");
+            onMotionGesture("slam", "Slam");
+        }
+
+        @Override
+        public void onShake(long tMs) {
+            onMotionGesture("shake", "Shake");
+        }
+
+        @Override
+        public void onPose(MotionRecognizer.Pose pose, long tMs, boolean initial) {
+            currentPose = pose;
+            if (initial) {
+                if (settingsPageOpen) publishSensorStatus();
+                return;
+            }
+            onMotionGesture(triggerIdForPose(pose), pose.label);
+        }
+
+        @Override
+        public void onAccel(int xMg, int yMg, int zMg, int maxMg) {
+            if (stopping || !settingsPageOpen) return;
+            MotionRecognizer.Pose pose = currentPose;
+            publishText("motion_live", "Accelerometer", String.format(Locale.US,
+                "x %+.2f  y %+.2f  z %+.2f g · peak %.2f g · %s",
+                xMg / 1000.0, yMg / 1000.0, zMg / 1000.0, maxMg / 1000.0,
+                pose == null ? "position not settled" : pose.label));
+        }
+
+        @Override
+        public void onCapture(int[] gravityMg) {
+            String run = pendingUprightRun;
+            pendingUprightRun = null;
+            if (gravityMg == null) {
+                setupResult(run, "error", "The clock was moving. Leave it still for a second and try again.");
+                return;
+            }
+            String value = gravityMg[0] + "," + gravityMg[1] + "," + gravityMg[2];
+            settings.put("uprightReference", value);
+            PluginHost h = host;
+            try {
+                if (h != null) h.updateSettings(java.util.Collections.<String, Object>singletonMap("uprightReference", value));
+            } catch (Throwable t) {
+                log("Could not save the upright position: " + t.getMessage());
+            }
+            Bma253Tuner tu = tuner;
+            if (tu != null) tu.sendMotion(motionConfig());
+            setupResult(run, "success", String.format(Locale.US,
+                "Saved this position as Upright (%.2f, %.2f, %.2f g).",
+                gravityMg[0] / 1000.0, gravityMg[1] / 1000.0, gravityMg[2] / 1000.0));
         }
     }
 
@@ -593,6 +789,39 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
         return !(v instanceof Boolean) || (Boolean) v;
     }
 
+    private boolean motionGestures() {
+        Object v = settings.get("motionGestures");
+        return !(v instanceof Boolean) || (Boolean) v;
+    }
+
+    private double slamStrengthG() {
+        Object v = settings.get("slamStrength");
+        double g = v instanceof Number ? ((Number) v).doubleValue() : MotionRecognizer.DEFAULT_SLAM_G;
+        return Math.max(MotionRecognizer.MIN_SLAM_G, Math.min(MotionRecognizer.MAX_SLAM_G, g));
+    }
+
+    /** The saved upright vector ("x,y,z" in milli-g), or the stock stand angle. */
+    private int[] uprightMg() {
+        return parseUpright(settings.get("uprightReference"));
+    }
+
+    static int[] parseUpright(Object v) {
+        if (v instanceof String) {
+            String[] p = ((String) v).trim().split("\\s*,\\s*");
+            if (p.length == 3) {
+                try {
+                    int[] mg = { Integer.parseInt(p[0]), Integer.parseInt(p[1]), Integer.parseInt(p[2]) };
+                    if (Math.sqrt((double) mg[0] * mg[0] + (double) mg[1] * mg[1] + (double) mg[2] * mg[2]) >= 500) {
+                        return mg;
+                    }
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        }
+        double[] d = MotionRecognizer.DEFAULT_UPRIGHT;
+        return new int[] { (int) Math.round(d[0] * 1000), (int) Math.round(d[1] * 1000), (int) Math.round(d[2] * 1000) };
+    }
+
     private boolean ignoreScreenTouches() {
         Object v = settings.get("ignoreScreenTouches");
         return !(v instanceof Boolean) || (Boolean) v;
@@ -605,8 +834,10 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
 
     private void publishSensorStatus() {
         String touch = touchStatus;
+        String motion = motionStatus;
         publishText("sensor_status", "Sensor & sensitivity",
-            sparrowStatus + " · " + tuningStatus + (touch.isEmpty() ? "" : " · " + touch));
+            sparrowStatus + " · " + tuningStatus + (touch.isEmpty() ? "" : " · " + touch)
+                + (motion.isEmpty() ? "" : " · " + motion));
         PluginHost h = host;
         if (h == null || stopping) return;
         try {
