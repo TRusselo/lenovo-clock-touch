@@ -8,6 +8,7 @@ package lenovotouch;
  * <ul>
  *   <li>0x03 (+/-2g): 62.5 mg per LSB (fine granularity for soft taps)</li>
  *   <li>0x05 (+/-4g): 125 mg per LSB (stock OEM Lenovo Smart Clock setting: range=0x05, int9=0x03 = 375 mg)</li>
+ *   <li>Lenovo's Things app also uses the chip, so the plugin only leaves +/-4g where it has to (level 9).</li>
  * </ul>
  */
 public final class Bma253Sensitivity {
@@ -43,18 +44,21 @@ public final class Bma253Sensitivity {
     }
 
     // Index 0 unused; levels 1 (firmest) through 10 (lightest).
+    // Every level except 9 keeps Lenovo's +/-4g range, so raw readings keep the headroom that
+    // shake and slam detection need (+/-2g clips). At +/-4g the steps are 125 mg, so 188 mg
+    // (level 9) is the one value that still needs +/-2g.
     private static final Level[] LEVELS = new Level[] {
         null,
-        new Level(1,  RANGE_2G, 0x1A, 1625, "Very firm"),
-        new Level(2,  RANGE_2G, 0x14, 1250, "Firm"),
-        new Level(3,  RANGE_2G, 0x0F,  938, "Medium-firm"),
-        new Level(4,  RANGE_2G, 0x0C,  750, "Moderate-firm"),
-        new Level(5,  RANGE_2G, 0x0A,  625, "Medium"),
-        new Level(6,  RANGE_2G, 0x08,  500, "Medium-light"),
+        new Level(1,  RANGE_4G, 0x0D, 1625, "Very firm"),
+        new Level(2,  RANGE_4G, 0x0A, 1250, "Firm"),
+        new Level(3,  RANGE_4G, 0x08, 1000, "Medium-firm"),
+        new Level(4,  RANGE_4G, 0x06,  750, "Moderate-firm"),
+        new Level(5,  RANGE_4G, 0x05,  625, "Medium"),
+        new Level(6,  RANGE_4G, 0x04,  500, "Medium-light"),
         new Level(7,  RANGE_4G, 0x03,  375, "Stock"),
-        new Level(8,  RANGE_2G, 0x04,  250, "Light"),
+        new Level(8,  RANGE_4G, 0x02,  250, "Light"),
         new Level(9,  RANGE_2G, 0x03,  188, "Soft"),
-        new Level(10, RANGE_2G, 0x02,  125, "Very soft"),
+        new Level(10, RANGE_4G, 0x01,  125, "Very soft"),
     };
 
     private Bma253Sensitivity() {}
@@ -67,6 +71,17 @@ public final class Bma253Sensitivity {
 
     public static Level forLevel(int level) {
         return LEVELS[clamp(level)];
+    }
+
+    /** The level with exactly these register values, or {@code null}. */
+    public static Level forRegisters(int rangeReg, int int9Reg) {
+        for (int i = MIN_LEVEL; i <= MAX_LEVEL; i++) {
+            Level l = LEVELS[i];
+            if ((l.rangeReg & 0x0F) == (rangeReg & 0x0F) && (l.int9Reg & 0xDF) == (int9Reg & 0xDF)) {
+                return l;
+            }
+        }
+        return null;
     }
 
     public static int thresholdMgFromRegisters(int rangeReg, int int9Reg) {

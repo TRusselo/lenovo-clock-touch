@@ -32,6 +32,57 @@ public final class TapRecognizerTest {
         testBounceIgnored();
         testResetCancelsPending();
         testLabelsAndTriggers();
+        testMaxTapGrace();
+    }
+
+    private static void testMaxTapGrace() {
+        FakeTimer timer = new FakeTimer();
+        List<String> events = new ArrayList<>();
+        TapRecognizer rec = new TapRecognizer(timer, new TapRecognizer.Listener() {
+            @Override
+            public void onTapSequence(int count, long[] gaps) {
+                events.add(count + "");
+            }
+
+            @Override
+            public void onTapSequence(int count, long[] gaps, long firstTapMs) {
+                events.add(count + "@" + firstTapMs);
+            }
+        }, 60L);
+        rec.configure(450L, 3);
+        rec.setMaxTapGraceMs(150L);
+
+        // Single and double taps still wait only for the tap window.
+        rec.onRawTap(1000L);
+        assert timer.scheduledDelay == 450L;
+        timer.fire();
+        assert events.size() == 1 && "1@1000".equals(events.get(0)) : events;
+
+        // A triple tap waits for the grace delay instead of firing at once.
+        rec.onRawTap(2000L);
+        rec.onRawTap(2200L);
+        rec.onRawTap(2400L);
+        assert events.size() == 1 : events;
+        assert timer.scheduledDelay == 150L;
+        timer.fire();
+        assert events.size() == 2 && "3@2000".equals(events.get(1)) : events;
+
+        // A tap during the grace reports the triple, then starts a new sequence.
+        rec.onRawTap(3000L);
+        rec.onRawTap(3200L);
+        rec.onRawTap(3400L);
+        rec.onRawTap(3500L);
+        assert events.size() == 3 && "3@3000".equals(events.get(2)) : events;
+        assert timer.scheduledDelay == 450L;
+        timer.fire();
+        assert events.size() == 4 && "1@3500".equals(events.get(3)) : events;
+
+        // Grace 0 keeps the immediate triple.
+        rec.setMaxTapGraceMs(0L);
+        rec.onRawTap(5000L);
+        rec.onRawTap(5200L);
+        rec.onRawTap(5400L);
+        assert events.size() == 5 && "3@5000".equals(events.get(4)) : events;
     }
 
     private static void testSingleDoubleTriple() {

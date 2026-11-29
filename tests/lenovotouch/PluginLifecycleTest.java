@@ -62,6 +62,18 @@ public final class PluginLifecycleTest {
         assert Bma253Tuner.ROOT_SETUP_INSTRUCTIONS.contains("App Launcher");
         assert Bma253Tuner.ROOT_SETUP_INSTRUCTIONS.contains("30 seconds");
 
+        // Helper error lines read once, without a duplicated "using stock" suffix.
+        assert "BMA253 I2C error (-5)".equals(Bma253Tuner.describeError("error apply -5"));
+        assert "BMA253 I2C error (-121) while checking the chip".equals(Bma253Tuner.describeError("error check -121"));
+        assert Bma253Tuner.describeError("error bad-set").contains("rejected");
+
+        // At stock sensitivity a missing root helper only affects the touch filter: no setup card.
+        Thread.sleep(300);
+        assert !host.textSensors.containsKey("root_setup") : host.textSensors.get("root_setup");
+        String status = host.textSensors.get("sensor_status");
+        assert !status.contains("using stock 375 mg") : status;
+        assert status.contains("Screen-touch filter") : status;
+
         // Configure updates cleanly.
         init.put("tapWindowMs", 350);
         plugin.configure(init);
