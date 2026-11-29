@@ -360,7 +360,7 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
             return;
         }
         if (helperWatchesMotion && motionGuard.blocksTap(tapMs)) {
-            onTapIgnored("the clock was slammed or shaken");
+            onTapIgnored("the clock was moving");
             return;
         }
         TapRecognizer rec = recognizer;
@@ -376,7 +376,7 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
             return;
         }
         if (helperWatchesMotion && firstTapMs != Long.MAX_VALUE && motionGuard.motionSince(firstTapMs)) {
-            onTapIgnored("the clock was slammed or shaken");
+            onTapIgnored("the clock was moving");
             return;
         }
         int n = detectedCounter.incrementAndGet();

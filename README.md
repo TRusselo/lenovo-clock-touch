@@ -76,7 +76,7 @@ With **Motion gestures** on (the default), the root helper reads the acceleromet
 
 - Upright, standing on its base, is the clock's resting position, not a gesture. Going back to it re-arms the other positions.
 - Position triggers fire only when the position changes, never for the position the clock is in when the plugin starts. Setting the clock down hard in a new position counts as the new position, not as a slam.
-- Taps the chip reports during a slam or shake are ignored, so a slam doesn't also fire `Single tap`.
+- Taps the chip reports during a slam or shake, or while the clock is being turned or set down in a position (including back on its base), are ignored, so these don't also fire `Single tap`. For about a second after it settles in a new position, taps are still ignored; a clock resting in any position takes taps normally.
 - If the clock doesn't stand on its own base, stand it the way it normally sits and press **Set current position as upright**.
 - The settings page shows the live accelerometer reading and the current position, and the tester shows `Gesture Detected: Slam` and so on. **Pause gestures while testing on this page** applies to these too.
 - The helper only reads the chip for motion, and uses about 1–2 % of one CPU core.

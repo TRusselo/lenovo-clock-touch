@@ -23,7 +23,10 @@ package lenovotouch;
  *       in the {@value #PRE_WINDOW_MS} ms before), and left the clock in the same position. Firm taps
  *       reach 2.9 g on a resting clock, so the pick-up is what tells them apart.</li>
  *   <li><b>Strong motion</b>: reported at once when, after a pick-up, |a| reaches the slam strength or
- *       a burst starts, so the plugin can drop tap-interrupt sequences that a slam or shake caused.</li>
+ *       a burst starts, and whenever the clock points more than {@value #PRE_TILT_DEGREES} degrees away
+ *       from where it last rested (being turned, or set back down in another position), so the plugin
+ *       can drop the tap-interrupt taps that a slam, shake or set-down causes. A clock resting in any
+ *       position, upright or on a side, still takes taps.</li>
  *   <li><b>Pose</b>: once the clock has been still for {@value #STILL_MS} ms (|a| within 0.85 to
  *       1.15 g, each axis within {@value #STILL_SPREAD_G} g), its gravity vector is compared with the
  *       reference vectors. Within {@value #POSE_MAX_DEGREES} degrees counts as that pose. A pose fires
@@ -61,6 +64,9 @@ public final class MotionRecognizer {
     static final long PRE_SKIP_MS = 40;
     static final double PRE_LOW_G = 0.75;
     static final double PRE_TILT_DEGREES = 25.0;
+    /** Samples in a row pointing away from the last rest position before it counts as being moved. */
+    static final int TURNED_SAMPLES = 5;
+    private int turnedRun;
 
     public enum Pose {
         UPRIGHT("upright", "Upright"),
@@ -229,7 +235,12 @@ public final class MotionRecognizer {
         histHead = (histHead + 1) % HISTORY;
         if (histSize < HISTORY) histSize++;
 
-        boolean strong = unsettled && (mag >= slamG || (!inBurst && dev > EXCURSION_G));
+        // Turned away from where it last rested: on its way to, or just set down in, another
+        // position. Setting the clock back down trips the tap interrupt, often gently.
+        // A tap knocks the direction about for up to ~3 samples, so it takes TURNED_SAMPLES in a row.
+        if (mag > 0.3 && cosRest < Math.cos(Math.toRadians(PRE_TILT_DEGREES))) turnedRun++; else turnedRun = 0;
+        boolean turnedAway = turnedRun >= TURNED_SAMPLES;
+        boolean strong = turnedAway || (unsettled && (mag >= slamG || (!inBurst && dev > EXCURSION_G)));
         if (strong && (lastStrongMs == Long.MIN_VALUE || t - lastStrongMs >= STRONG_REPEAT_MS)) {
             lastStrongMs = t;
             final long ts = t;

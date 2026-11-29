@@ -27,6 +27,36 @@ public final class MotionRecognizerTest {
         testReplay();
         testLiveReplay();
         testMotionGuard();
+        testSetBackUpright();
+    }
+
+    /** Setting the clock back on its base trips the tap interrupt; it must count as motion, not a tap. */
+    private static void testSetBackUpright() {
+        Recorder rec = new Recorder();
+        MotionRecognizer r = new MotionRecognizer(rec);
+        long t = feed(r, 0, 1500, 0.92, -0.01, 0.385);
+        t = feed(r, t, 300, 0.6, -0.6, 0.35);          // turning onto its left side
+        t = feed(r, t, 2500, 0.02, -0.98, 0.30);       // resting on its side
+        int restingStrong = rec.strong.size();
+        // Taps while resting on the side are still taps: nothing new reported.
+        t = feed(r, t, 20, 0.5, -1.4, 0.3);
+        t = feed(r, t, 1500, 0.02, -0.98, 0.30);
+        assert rec.strong.size() == restingStrong : rec.strong;
+        // Gently back upright, no big peak: reported as motion right up to the landing.
+        t = feed(r, t, 300, 0.6, -0.6, 0.35);
+        long landing = t;
+        t = feed(r, t, 40, 1.05, -0.05, 0.40);
+        assert rec.strong.size() > restingStrong;
+        MotionGuard g = new MotionGuard();
+        for (long s : rec.strong) g.onStrongMotion(s);
+        assert g.blocksTap(landing + 60) : "tap at landing should be dropped";
+        // Once it has rested upright again, taps count.
+        t = feed(r, t, 1500, 0.92, -0.01, 0.385);
+        int settled = rec.strong.size();
+        t = feed(r, t, 20, 1.6, -0.01, 0.4);
+        t = feed(r, t, 1500, 0.92, -0.01, 0.385);
+        assert rec.strong.size() == settled : rec.strong;
+        assert rec.events.contains(":left") && rec.events.get(rec.events.size() - 1).equals(":upright") : rec.events;
     }
 
     private static long feed(MotionRecognizer r, long t, long ms, double x, double y, double z) {
