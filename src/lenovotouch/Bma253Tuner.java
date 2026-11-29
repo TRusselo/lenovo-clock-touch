@@ -60,6 +60,10 @@ public final class Bma253Tuner {
         default void onAccel(int xMg, int yMg, int zMg, int maxMg) {}
         /** Answer to {@link #capture()}: the still gravity vector in milli-g, or {@code null} if not still. */
         default void onCapture(int[] gravityMg) {}
+        /** Answer to {@link #rotate}: the display reached {@code requested}, or is at {@code actual}. */
+        default void onRotation(int requested, boolean ok, int actual) {}
+        /** Android's rotation settings were put back as they were before the plugin changed them. */
+        default void onRotationRestored() {}
     }
 
     /** Motion settings passed to the helper at start and with {@link #sendMotion}. */
@@ -170,6 +174,16 @@ public final class Bma253Tuner {
         return send(on ? "stream 1" : "stream 0");
     }
 
+    /** Locks Android's rotation to {@code rotation} (0-3); the result comes to {@link Listener#onRotation}. */
+    public boolean rotate(int rotation) {
+        return send("rotate " + rotation);
+    }
+
+    /** Puts Android's rotation settings back as they were before {@link #rotate}. */
+    public boolean restoreRotation() {
+        return send("rotate restore");
+    }
+
     /** Asks for the current still gravity vector; the answer comes to {@link Listener#onCapture}. */
     public boolean capture() {
         return send("capture");
@@ -247,7 +261,7 @@ public final class Bma253Tuner {
                 } else if (line.startsWith("touch-unavailable")) {
                     listener.onTouchAvailable(false, line.substring("touch-unavailable".length()).trim());
                 } else if (line.startsWith("motion ") || line.startsWith("pose ") || line.startsWith("accel ")
-                        || line.startsWith("capture") || line.startsWith("motion-")) {
+                        || line.startsWith("capture") || line.startsWith("motion-") || line.startsWith("rotation")) {
                     handleMotionLine(line);
                 } else if (line.startsWith("error ")) {
                     // su worked, so a failed first apply must not wait for the ready timeout.
@@ -302,6 +316,14 @@ public final class Bma253Tuner {
                 case "capture":
                     if (p.length < 4) return;
                     listener.onCapture(new int[] { Integer.parseInt(p[1]), Integer.parseInt(p[2]), Integer.parseInt(p[3]) });
+                    return;
+                case "rotation":
+                    if (p.length < 3) return;
+                    listener.onRotation(Integer.parseInt(p[1]), "ok".equals(p[2]),
+                        p.length > 3 ? Integer.parseInt(p[3]) : Integer.parseInt(p[1]));
+                    return;
+                case "rotation-restored":
+                    listener.onRotationRestored();
                     return;
                 case "capture-failed":
                     listener.onCapture(null);

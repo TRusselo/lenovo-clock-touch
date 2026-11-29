@@ -33,7 +33,7 @@ def check_manifest(manifest):
     bad_num = [s['key'] for s in manifest['settings'] if s['type'] == 'number' and not all(k in s for k in ('min', 'max', 'step'))]
     assert not bad_num, f'number settings missing min/max/step: {bad_num}'
     trigger_ids = [t['id'] for t in manifest.get('triggers', [])]
-    assert trigger_ids == ['singleTap', 'doubleTap', 'tripleTap', 'slam', 'shake', 'faceDown', 'leftSide', 'rightSide', 'upright'], f'unexpected triggers: {trigger_ids}'
+    assert trigger_ids == ['singleTap', 'doubleTap', 'tripleTap', 'slam', 'shake', 'faceDown', 'leftSide', 'rightSide'], f'unexpected triggers: {trigger_ids}'
     for tid in trigger_ids:
         assert re.fullmatch(r'[a-z][a-zA-Z0-9]*', tid)
     setting_groups = {s.get('group', 'Settings') for s in manifest['settings']} | {

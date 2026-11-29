@@ -7,7 +7,7 @@
   "minAndroidSdk": 26,
   "minAppVersion": "2026.11.25",
   "entryClass": "lenovotouch.LenovoClockTouchPlugin",
-  "description": "Exposes taps, slams, shakes and position changes (face down, left side, right side, upright) detected by the Lenovo Smart Clock Gen 1 accelerometer (Bosch BMA253) as Kiosk Satellite gesture triggers, with configurable tap sensitivity, multi-tap timing, a screen-touch filter, and a live tester. Configure actions in Settings > Gestures > Add Gesture > Plugin Trigger.",
+  "description": "Exposes taps, slams, shakes and position changes (face down, left side, right side) detected by the Lenovo Smart Clock Gen 1 accelerometer (Bosch BMA253) as Kiosk Satellite gesture triggers, with configurable tap sensitivity, screen rotation when stood on a side, multi-tap timing, a screen-touch filter, and a live tester. Configure actions in Settings > Gestures > Add Gesture > Plugin Trigger.",
   "author": "TRusselo",
   "license": "MIT",
   "capabilities": [
@@ -47,10 +47,6 @@
     {
       "id": "rightSide",
       "title": "Right side"
-    },
-    {
-      "id": "upright",
-      "title": "Upright"
     }
   ],
   "commands": [],
@@ -92,7 +88,7 @@
       "title": "Motion gestures",
       "group": "Motion Gestures",
       "default": true,
-      "description": "Needs root. Slam, Shake, Face down, Left side, Right side and Upright triggers. Taps caused by a slam or shake are ignored."
+      "description": "Needs root. Slam, Shake, Face down, Left side and Right side triggers. Taps caused by a slam or shake are ignored."
     },
     {
       "key": "slamStrength",
@@ -119,6 +115,29 @@
       "description": "Set with the button below (x,y,z in milli-g). Leave empty for the clock standing on its own stand.",
       "visibleWhen": {
         "key": "motionGestures",
+        "equals": true
+      }
+    },
+    {
+      "key": "screenRotation",
+      "type": "boolean",
+      "title": "Rotate screen when stood on its side",
+      "group": "Screen Rotation",
+      "default": false,
+      "description": "Needs root, and Kiosk Satellite's Screen orientation set to Automatic (Settings > Screen). Standing the clock on the chosen side turns the screen to portrait; back on its base it returns to landscape. That side's gesture trigger stays in the Gestures list but no longer fires."
+    },
+    {
+      "key": "rotationSide",
+      "type": "select",
+      "title": "Rotate when",
+      "group": "Screen Rotation",
+      "default": "Left side down",
+      "options": [
+        "Left side down",
+        "Right side down"
+      ],
+      "visibleWhen": {
+        "key": "screenRotation",
         "equals": true
       }
     },

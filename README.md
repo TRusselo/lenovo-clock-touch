@@ -8,7 +8,8 @@ A [Kiosk Satellite](https://kiosksatellite.com) plugin for the **Lenovo Smart Cl
 - **Zero-root tap detection** via the clock's pre-installed Android Things OEM service (`com.google.android.things.sparrow.oem/.SparrowService`)
 - **Configurable hardware tap sensitivity (1–10)** tuning the Bosch BMA253 accelerometer over `/dev/i2c-0` (`0x18`), restored automatically if Lenovo's Things app resets the chip
 - **Screen-touch filter**: ignores taps caused by pressing the screen (on by default, needs root)
-- **Motion gesture triggers** (`Slam`, `Shake`, `Face down`, `Left side`, `Right side`, `Upright`), with taps caused by a slam or shake ignored (on by default, needs root)
+- **Motion gesture triggers** (`Slam`, `Shake`, `Face down`, `Left side`, `Right side`), with taps caused by a slam or shake ignored (on by default, needs root)
+- **Screen rotation**: stand the clock on a chosen side and the screen turns to portrait; back on its base it returns to landscape (off by default, needs root)
 - **Configurable tap timing window** (`150–1000 ms`, default `450 ms`) for detecting 2nd and 3rd taps
 - **Live Tap Tester** on the plugin settings page showing `Tap Detected: Single`, `Double`, or `Triple` with inter-tap timing
 
@@ -52,24 +53,34 @@ While the filter is on, a triple tap fires 150 ms after the third tap instead of
 
 ## Motion Gestures
 
-With **Motion gestures** on (the default), the root helper reads the accelerometer 50 times a second and adds six triggers:
+With **Motion gestures** on (the default), the root helper reads the accelerometer 50 times a second and adds five triggers:
 
 | Trigger | When it fires |
 |---|---|
 | `Slam` | Picking the clock up and bringing it down hard (at least **Slam strength**, default 1.9 g) in the same position. A hit on a clock that wasn't picked up first is never a slam, however hard |
 | `Shake` | Shaking back and forth: at least 4 strong swings within 1.5 s |
-| `Face down`, `Left side`, `Right side`, `Upright` | The clock comes to rest in that position for about a second |
+| `Face down`, `Left side`, `Right side` | The clock comes to rest in that position for about a second |
 
+- Upright, standing on its base, is the clock's resting position, not a gesture. Going back to it re-arms the other positions.
 - Position triggers fire only when the position changes, never for the position the clock is in when the plugin starts. Setting the clock down hard in a new position counts as the new position, not as a slam.
 - Taps the chip reports during a slam or shake are ignored, so a slam doesn't also fire `Single tap`.
-- If the clock doesn't stand on its own stand, stand it the way it normally sits and press **Set current position as upright**.
+- If the clock doesn't stand on its own base, stand it the way it normally sits and press **Set current position as upright**.
 - The settings page shows the live accelerometer reading and the current position, and the tester shows `Gesture Detected: Slam` and so on. **Pause gestures while testing on this page** applies to these too.
 - The helper only reads the chip for motion, and uses about 1–2 % of one CPU core.
 - Without root, motion gestures are off and the status says `Motion gestures need root`.
 
+## Screen Rotation
+
+Turn on **Rotate screen when stood on its side** and pick **Left side down** or **Right side down**. Standing the clock on that side for about a second turns the screen to portrait, the right way up; standing it back on its base returns it to landscape. Face down and the other side never rotate it.
+
+- **Set Kiosk Satellite's Screen orientation to Automatic** (Settings > Screen). A forced orientation there overrides the plugin; the status then says `Screen rotation blocked`.
+- The chosen side's gesture trigger stays in the Gestures list (plugin triggers are fixed in the manifest) but doesn't fire while rotation is on.
+- The plugin sets Android's rotation through root (`accelerometer_rotation 0`, `user_rotation 1` for landscape, `2` for left side down, `0` for right side down) and puts back the values it found when rotation is turned off or the plugin stops.
+- With Kiosk Satellite on Automatic and rotation off, Android decides the orientation itself. This clock has no Android rotation sensor, so it may come up in portrait; set Kiosk Satellite back to Landscape if you don't use rotation.
+
 ## Enabling Root (SU)
 
-Tap detection works out of the box at stock Lenovo sensitivity (`375 mg`, level `7`) without root. Root (SU) is needed to change the sensitivity, for the screen-touch filter and for motion gestures. Shizuku is not used.
+Tap detection works out of the box at stock Lenovo sensitivity (`375 mg`, level `7`) without root. Root (SU) is needed to change the sensitivity, for the screen-touch filter, motion gestures and screen rotation. Shizuku is not used.
 
 The plugin runs one small root helper while it is enabled (one Magisk "granted" toast per start). It keeps your sensitivity applied, restores it if Lenovo's Things app resets the chip, reports screen touches and detects motion gestures. It exits when the plugin stops.
 

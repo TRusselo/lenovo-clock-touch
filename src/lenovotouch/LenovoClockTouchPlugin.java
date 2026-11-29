@@ -62,6 +62,9 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
     private volatile String tuningStatus = "Stock sensitivity (Level 7, 375 mg)";
     private volatile String touchStatus = "";
     private volatile String motionStatus = "";
+    private volatile String rotationStatus = "";
+    /** Rotation last sent to the helper, or -1 when Android's own values are in place. */
+    private volatile int requestedRotation = -1;
     private volatile boolean helperWatchesMotion;
     private volatile MotionRecognizer.Pose currentPose;
     private volatile String lastMotionText = "";
@@ -101,6 +104,8 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
         this.lastMotionText = "";
         this.pendingUprightRun = null;
         this.motionCounter.set(0);
+        this.rotationStatus = "";
+        this.requestedRotation = -1;
 
         settings.clear();
         if (initial != null) {
@@ -429,7 +434,6 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
 
     static String triggerIdForPose(MotionRecognizer.Pose pose) {
         switch (pose) {
-            case UPRIGHT: return "upright";
             case FACE_DOWN: return "faceDown";
             case LEFT_SIDE: return "leftSide";
             case RIGHT_SIDE: return "rightSide";
@@ -481,7 +485,8 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
         if (stopping) return;
         Bma253Sensitivity.Level level = Bma253Sensitivity.forLevel(sensitivityLevel());
         boolean wantTouch = ignoreScreenTouches();
-        boolean wantMotion = motionGestures();
+        // Rotation needs the accelerometer too, even with motion gestures off.
+        boolean wantMotion = motionGestures() || screenRotation();
         boolean wantRoot = !level.isStock() || wantTouch || wantMotion;
         String rootKey = level.level + "/" + wantTouch + "/" + wantMotion;
         Bma253Tuner.MotionConfig motion = motionConfig();
@@ -504,6 +509,7 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
             if (wantTouch == helperTouchRequested) {
                 current.set(level);
                 current.sendMotion(motion);
+                applyRotation();
                 if (!wantMotion && helperWatchesMotion) {
                     helperWatchesMotion = false;
                     motionGuard.reset();
@@ -559,6 +565,7 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
     private void stopTuner(Bma253Tuner t) {
         t.stop();
         if (tuner == t) tuner = null;
+        requestedRotation = -1; // the helper restores Android's rotation when it exits
         helperWatchesMotion = false;
         motionGuard.reset();
         setHelperWatchesTouch(false);
@@ -566,7 +573,39 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
     }
 
     private Bma253Tuner.MotionConfig motionConfig() {
-        return new Bma253Tuner.MotionConfig(motionGestures(), (int) Math.round(slamStrengthG() * 1000), uprightMg());
+        return new Bma253Tuner.MotionConfig(motionGestures() || screenRotation(),
+            (int) Math.round(slamStrengthG() * 1000), uprightMg());
+    }
+
+    /**
+     * Brings the screen rotation in line with the setting and the clock's position: portrait on the
+     * chosen side, landscape upright, Android's own values back when the setting is off.
+     */
+    private void applyRotation() {
+        Bma253Tuner t = tuner;
+        if (t == null || stopping) return;
+        if (!screenRotation()) {
+            if (requestedRotation != -1) {
+                requestedRotation = -1;
+                t.restoreRotation();
+            }
+            rotationStatus = "";
+            return;
+        }
+        int r = RotationPolicy.rotationFor(currentPose, RotationPolicy.side(settings.get("rotationSide")));
+        if (r >= 0 && r != requestedRotation) {
+            requestedRotation = r;
+            t.rotate(r);
+        }
+    }
+
+    /** With rotation on, the chosen side turns the screen instead of firing its trigger. */
+    private boolean poseUsedForRotation(MotionRecognizer.Pose pose) {
+        return screenRotation() && pose == RotationPolicy.side(settings.get("rotationSide"));
+    }
+
+    private boolean screenRotation() {
+        return Boolean.TRUE.equals(settings.get("screenRotation"));
     }
 
     private void setHelperWatchesTouch(boolean watching) {
@@ -657,6 +696,10 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
             motionStatus = !motionGestures() ? ""
                 : rootDenied ? "Motion gestures need root"
                 : "Motion gestures off (" + message + ")";
+            rotationStatus = !screenRotation() ? ""
+                : rootDenied ? "Screen rotation needs root"
+                : "Screen rotation off (" + message + ")";
+            requestedRotation = -1;
             String run = pendingUprightRun;
             pendingUprightRun = null;
             setupResult(run, "error", message);
@@ -714,11 +757,33 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
         @Override
         public void onPose(MotionRecognizer.Pose pose, long tMs, boolean initial) {
             currentPose = pose;
+            applyRotation();
             if (initial) {
                 if (settingsPageOpen) publishSensorStatus();
                 return;
             }
-            onMotionGesture(triggerIdForPose(pose), pose.label);
+            // Upright is the clock's resting position, not a gesture; the chosen rotation side turns
+            // the screen instead.
+            String trigger = triggerIdForPose(pose);
+            if (trigger == null || poseUsedForRotation(pose)) return;
+            onMotionGesture(trigger, pose.label);
+        }
+
+        @Override
+        public void onRotation(int requested, boolean ok, int actual) {
+            if (stopping) return;
+            if (ok) {
+                rotationStatus = requested == RotationPolicy.LANDSCAPE ? "Screen rotation on (landscape)" : "Screen rotation on (portrait)";
+            } else {
+                rotationStatus = "Screen rotation blocked: set Kiosk Satellite's Screen orientation to Automatic";
+                log("Rotation to " + requested + " did not take (display at " + actual + "); KS Screen orientation is probably forced");
+            }
+            publishSensorStatus();
+        }
+
+        @Override
+        public void onRotationRestored() {
+            log("Android rotation settings restored");
         }
 
         @Override
@@ -837,7 +902,8 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
         String motion = motionStatus;
         publishText("sensor_status", "Sensor & sensitivity",
             sparrowStatus + " · " + tuningStatus + (touch.isEmpty() ? "" : " · " + touch)
-                + (motion.isEmpty() ? "" : " · " + motion));
+                + (motion.isEmpty() ? "" : " · " + motion)
+                + (rotationStatus.isEmpty() ? "" : " · " + rotationStatus));
         PluginHost h = host;
         if (h == null || stopping) return;
         try {

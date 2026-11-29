@@ -26,7 +26,8 @@ import java.nio.charset.StandardCharsets;
  *       touchscreen goes away, tries to open it again every {@value #TOUCH_RETRY_MS} ms;</li>
  *   <li>if motion is 1, polls the accelerometer and prints motion and pose lines ({@link MotionWatcher});</li>
  *   <li>reads {@code set <range> <int9>}, {@code motion 0|1}, {@code stream 0|1}, {@code slam <mg>},
- *       {@code upright <x> <y> <z>}, {@code capture} and {@code quit} from stdin, and exits when
+ *       {@code upright <x> <y> <z>}, {@code capture}, {@code rotate <0-3>|restore} and {@code quit}
+ *       from stdin (restoring any rotation it changed), and exits when
  *       stdin closes, so it never outlives the plugin.</li>
  * </ul>
  */
@@ -40,6 +41,8 @@ public final class Bma253Cli {
     private static volatile int targetInt9;
     private static PrintStream out;
     private static MotionWatcher motion;
+    private static ScreenRotator rotator;
+    private static volatile boolean exiting;
 
     public static void main(String[] args) {
         if (args.length < 2) {
@@ -126,6 +129,12 @@ public final class Bma253Cli {
             emit("ready " + range + " " + int9 + (rc == 1 ? " wrote" : " kept"));
         }
 
+        rotator = new ScreenRotator(Bma253Cli::emit);
+        // Whatever ends the helper (quit, stdin or stdout closing, SIGTERM), put Android's rotation back.
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            exiting = true;
+            rotator.restore();
+        }, "bma253-restore"));
         if (withMotion) {
             motion.start();
         }
@@ -228,6 +237,18 @@ public final class Bma253Cli {
                     motion.setStreaming("1".equals(p[1]));
                     continue;
                 }
+                if (p.length == 2 && "rotate".equals(p[0])) {
+                    if ("restore".equals(p[1])) {
+                        rotator.restore();
+                    } else {
+                        try {
+                            rotator.rotate(Integer.parseInt(p[1]));
+                        } catch (NumberFormatException e) {
+                            emit("error bad-command");
+                        }
+                    }
+                    continue;
+                }
                 if (p.length == 1 && "capture".equals(p[0])) {
                     motion.capture();
                     continue;
@@ -266,12 +287,14 @@ public final class Bma253Cli {
 
     private static void emit(String line) {
         PrintStream o = out;
+        boolean broken;
         synchronized (Bma253Cli.class) {
             o.println(line);
-            if (o.checkError()) {
-                // stdout closed: the plugin is gone.
-                System.exit(0);
-            }
+            broken = o.checkError();
+        }
+        if (broken && !exiting) {
+            // stdout closed: the plugin is gone. Exit outside the lock: the shutdown hook emits too.
+            System.exit(0);
         }
     }
 }
