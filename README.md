@@ -13,6 +13,7 @@ Install link: <https://kiosksatellite.com/redirect/plugin/?repository=TRusselo/l
 - **Configurable hardware tap sensitivity (1–10)** tuning the Bosch BMA253 accelerometer over `/dev/i2c-0` (`0x18`), restored automatically if Lenovo's Things app resets the chip
 - **Screen-touch filter**: ignores taps caused by pressing the screen (on by default, needs root)
 - **Motion gesture triggers** (`Slam`, `Shake`, `Face down`, `Left side`, `Right side`), with taps caused by a slam or shake ignored (on by default, needs root)
+- **Cover top trigger**: hold a hand on or just over the top edge for about a second (proximity sensor, no root needed)
 - **Screen rotation**: stand the clock on a chosen side and the screen turns to portrait; back on its base it returns to landscape (off by default, needs root)
 - **Configurable tap timing window** (`150–1000 ms`, default `450 ms`) for detecting 2nd and 3rd taps
 - **Live Tap Tester** on the plugin settings page showing `Tap Detected: Single`, `Double`, or `Triple` with inter-tap timing
@@ -84,6 +85,16 @@ With **Motion gestures** on (the default), the root helper reads the acceleromet
 - The settings page shows the live accelerometer reading and the current position, and the tester shows `Gesture Detected: Slam` and so on. **Pause gestures while testing on this page** applies to these too.
 - The helper only reads the chip for motion, and uses about 1–2 % of one CPU core.
 - Without root, motion gestures are off and the status says `Motion gestures need root`.
+
+## Cover Top
+
+The clock's light/proximity sensor (Lite-On LTR-578) sits in the **top edge**. With **Cover top gesture** on (the default), holding a hand on or just over the top edge for about a second fires the `Cover top` trigger: for example, map it to snoozing an alarm and keep a tap for stopping it (the idea from [lenovo-clock-ha-kiosk#13](https://github.com/TRusselo/lenovo-clock-ha-kiosk/issues/13)).
+
+- It works within about **2 cm** of the top edge, or touching it. At 3 cm or more the sensor barely notices a hand.
+- **Waving doesn't work**: Lenovo's driver reports the sensor at most every 0.6 s, so a wave is over between readings. Hold the hand there.
+- A quick tap on the top edge doesn't count as a cover (it needs two readings in a row), and taps made while a hand covers the top are ignored.
+- It fires once per cover; take the hand away to use it again.
+- No root needed: the plugin reads the sensor through Android. The settings page shows the live reading while it is open.
 
 ## Screen Rotation
 

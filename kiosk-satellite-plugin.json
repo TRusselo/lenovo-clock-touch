@@ -3,11 +3,11 @@
   "apiVersion": 1,
   "id": "lenovo-clock-touch",
   "name": "Lenovo Clock Touch",
-  "version": "0.3.3",
+  "version": "0.4.0",
   "minAndroidSdk": 26,
   "minAppVersion": "2026.11.25",
   "entryClass": "lenovotouch.LenovoClockTouchPlugin",
-  "description": "Exposes taps, slams, shakes and position changes (face down, left side, right side) detected by the Lenovo Smart Clock Gen 1 accelerometer (Bosch BMA253) as Kiosk Satellite gesture triggers, with configurable tap sensitivity, screen rotation when stood on a side, multi-tap timing, a screen-touch filter, and a live tester. Configure actions in Settings > Gestures > Add Gesture > Plugin Trigger.",
+  "description": "Exposes taps, slams, shakes and position changes (face down, left side, right side), covering the top detected by the Lenovo Smart Clock Gen 1 accelerometer (Bosch BMA253) as Kiosk Satellite gesture triggers, with configurable tap sensitivity, screen rotation when stood on a side, multi-tap timing, a screen-touch filter, and a live tester. Configure actions in Settings > Gestures > Add Gesture > Plugin Trigger.",
   "author": "TRusselo",
   "license": "MIT",
   "capabilities": [
@@ -47,6 +47,10 @@
     {
       "id": "rightSide",
       "title": "Right side"
+    },
+    {
+      "id": "coverTop",
+      "title": "Cover top"
     }
   ],
   "commands": [],
@@ -119,6 +123,14 @@
       }
     },
     {
+      "key": "coverGesture",
+      "type": "boolean",
+      "title": "Cover top gesture",
+      "group": "Cover Top",
+      "default": true,
+      "description": "Hold a hand on or just over the top edge (within about 2 cm) for about a second to fire Cover top, for example to snooze an alarm. Uses the light/proximity sensor in the top edge; no root needed. Waving doesn't work: the sensor only reports every 0.6 s."
+    },
+    {
       "key": "screenRotation",
       "type": "boolean",
       "title": "Rotate screen when stood on its side",
@@ -165,7 +177,8 @@
       "readingsTitle": "Live Result",
       "readings": [
         "text_sensor.tap_tester",
-        "text_sensor.motion_live"
+        "text_sensor.motion_live",
+        "text_sensor.proximity_live"
       ]
     }
   ],
