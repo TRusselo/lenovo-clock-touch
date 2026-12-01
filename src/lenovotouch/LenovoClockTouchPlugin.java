@@ -56,6 +56,10 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
     private volatile Bma253Tuner tuner;
     private final TouchGuard touchGuard = new TouchGuard();
     private final MotionGuard motionGuard = new MotionGuard();
+    private final CoverRecognizer cover = new CoverRecognizer(t -> onCoverDetected());
+    private volatile ProximityWatcher proximity;
+    private volatile Context appContext;
+    private volatile String coverStatus = "";
 
     private volatile boolean sparrowConnected;
     private volatile String sparrowStatus = "Connecting to SparrowService...";
@@ -104,6 +108,9 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
         this.lastMotionText = "";
         this.pendingUprightRun = null;
         this.motionCounter.set(0);
+        this.cover.reset();
+        this.coverStatus = "";
+        this.appContext = null;
         this.rotationStatus = "";
         this.requestedRotation = -1;
 
@@ -162,6 +169,7 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
         }
         applyRecognizerSettings();
         scheduleRootUpdate();
+        applyCoverSetting();
     }
 
     @Override
@@ -183,6 +191,7 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
                 publishSensorStatus();
             } else {
                 removeText("motion_live");
+                removeText("proximity_live");
             }
         } else if ("settings.button".equals(event) && payload != null
                 && "setUpright".equals(payload.get("id"))) {
@@ -219,6 +228,7 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
     @Override
     public void stop() {
         stopping = true;
+        stopProximity();
         if (recognizer != null) {
             recognizer.reset();
         }
@@ -314,6 +324,8 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
     }
 
     private synchronized void connectSparrow(Context appContext) {
+        this.appContext = appContext;
+        applyCoverSetting();
         if (stopping || sparrowClient != null || worker == null) return;
         sparrowClient = new SparrowTapClient(appContext, worker, new SparrowTapClient.Callback() {
             @Override
@@ -379,6 +391,10 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
             onTapIgnored("the clock was moving");
             return;
         }
+        if (coverGesture() && cover.isCovered()) {
+            onTapIgnored("a hand was over the top");
+            return;
+        }
         int n = detectedCounter.incrementAndGet();
         String label = TapRecognizer.labelForCount(count);
         String triggerId = TapRecognizer.triggerIdForCount(count);
@@ -407,6 +423,12 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
     /** Reports a slam, shake or pose change: tester readout plus the gesture trigger. */
     private void onMotionGesture(String triggerId, String label) {
         if (stopping || !motionGestures()) return;
+        fireGesture(triggerId, label);
+    }
+
+    /** Tester readout plus the gesture trigger, unless gestures are paused while testing. */
+    private void fireGesture(String triggerId, String label) {
+        if (stopping) return;
         int n = motionCounter.incrementAndGet();
         boolean suppress = settingsPageOpen && pauseGesturesInTester();
         String text = formatMotionReadout(label, n, currentPose, suppress);
@@ -854,6 +876,73 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
         return !(v instanceof Boolean) || (Boolean) v;
     }
 
+    // --- Cover top (proximity sensor, no root) ---
+
+    private boolean coverGesture() {
+        Object v = settings.get("coverGesture");
+        return !(v instanceof Boolean) || (Boolean) v;
+    }
+
+    private synchronized void applyCoverSetting() {
+        if (stopping) return;
+        Context ctx = appContext;
+        if (!coverGesture()) {
+            stopProximity();
+            if (!coverStatus.isEmpty()) {
+                coverStatus = "";
+                publishSensorStatus();
+            }
+            return;
+        }
+        if (proximity != null || ctx == null) return;
+        ProximityWatcher w = new ProximityWatcher(new ProximityWatcher.Listener() {
+            @Override
+            public void onProximity(long tMs, float counts) {
+                if (stopping) return;
+                cover.onReading(tMs, counts);
+                ProximityWatcher pw = proximity;
+                if (pw != null) {
+                    pw.postDelayed(() -> cover.onIdle(android.os.SystemClock.elapsedRealtime()),
+                        CoverRecognizer.STILL_NEAR_MS + 50);
+                }
+                if (settingsPageOpen) {
+                    publishText("proximity_live", "Top sensor", String.format(Locale.US, "%.0f counts · %s",
+                        counts, counts >= CoverRecognizer.NEAR_COUNTS ? "covered" : "clear"));
+                }
+            }
+
+            @Override
+            public void onProximityAvailable(boolean available, String detail) {
+                if (stopping) return;
+                coverStatus = available ? "Cover top on" : "Cover top unavailable (" + detail + ")";
+                publishSensorStatus();
+            }
+        });
+        proximity = w;
+        try {
+            w.start(ctx);
+        } catch (Throwable t) {
+            proximity = null;
+            coverStatus = "Cover top unavailable (" + t.getMessage() + ")";
+            publishSensorStatus();
+        }
+    }
+
+    private synchronized void stopProximity() {
+        ProximityWatcher w = proximity;
+        proximity = null;
+        if (w != null) w.stop();
+        cover.reset();
+    }
+
+    private void onCoverDetected() {
+        if (stopping || !coverGesture()) return;
+        // A tap sequence still waiting for its window started with the hand arriving: drop it.
+        TapRecognizer rec = recognizer;
+        if (rec != null) rec.reset();
+        fireGesture("coverTop", "Cover top");
+    }
+
     private boolean motionGestures() {
         Object v = settings.get("motionGestures");
         return !(v instanceof Boolean) || (Boolean) v;
@@ -909,7 +998,8 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
         publishText("sensor_status", "Sensor & sensitivity",
             sparrowStatus + " · " + tuningStatus + (touch.isEmpty() ? "" : " · " + touch)
                 + (motion.isEmpty() ? "" : " · " + motion)
-                + (rotationStatus.isEmpty() ? "" : " · " + rotationStatus));
+                + (rotationStatus.isEmpty() ? "" : " · " + rotationStatus)
+                + (coverStatus.isEmpty() ? "" : " · " + coverStatus));
         PluginHost h = host;
         if (h == null || stopping) return;
         try {
