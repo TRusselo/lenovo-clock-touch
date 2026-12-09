@@ -34,6 +34,8 @@ import java.nio.charset.StandardCharsets;
 public final class Bma253Cli {
     static final long CHECK_INTERVAL_MS = 10_000L;
     static final long TOUCH_RETRY_MS = 10_000L;
+    /** How often the CPU temperature is read and printed as {@code temp <milli-C>}. */
+    static final long TEMP_INTERVAL_MS = 30_000L;
     private static final int TOUCH_POLL_MS = 1000;
 
     private static final Object chipLock = new Object();
@@ -158,6 +160,8 @@ public final class Bma253Cli {
         }
 
         long nextCheck = System.currentTimeMillis() + CHECK_INTERVAL_MS;
+        long nextTemp = 0;
+        java.io.File tempFile = null;
         boolean down = false;
         while (true) {
             if (touch && touchFd < 0 && System.currentTimeMillis() >= nextTouchRetry) {
@@ -202,6 +206,13 @@ public final class Bma253Cli {
                 }
             }
             long now = System.currentTimeMillis();
+            if (now >= nextTemp) {
+                nextTemp = now + TEMP_INTERVAL_MS;
+                if (tempFile == null) tempFile = CpuTemperature.findZone(CpuTemperature.THERMAL, CpuTemperature.CPU_ZONE_TYPE);
+                Integer mc = CpuTemperature.readMilliC(tempFile);
+                if (mc == null) tempFile = null; // look the zone up again next time
+                emit(mc == null ? "temp-unavailable" : "temp " + mc);
+            }
             if (now >= nextCheck) {
                 nextCheck = now + CHECK_INTERVAL_MS;
                 int r = apply();

@@ -67,6 +67,8 @@ public final class Bma253Tuner {
         default void onRotation(int requested, boolean ok, int actual) {}
         /** Android's rotation settings were put back as they were before the plugin changed them. */
         default void onRotationRestored() {}
+        /** CPU temperature in degrees C, or {@code null} when the helper could not read it. */
+        default void onCpuTemperature(Double celsius) {}
     }
 
     /** Motion settings passed to the helper at start and with {@link #sendMotion}. */
@@ -265,7 +267,7 @@ public final class Bma253Tuner {
                 } else if (line.startsWith("touch-unavailable")) {
                     listener.onTouchAvailable(false, line.substring("touch-unavailable".length()).trim());
                 } else if (line.startsWith("motion ") || line.startsWith("pose ") || line.startsWith("accel ")
-                        || line.startsWith("capture") || line.startsWith("motion-") || line.startsWith("rotation")) {
+                        || line.startsWith("capture") || line.startsWith("motion-") || line.startsWith("rotation") || line.startsWith("temp")) {
                     handleMotionLine(line);
                 } else if (line.startsWith("error ")) {
                     // su worked, so a failed first apply must not wait for the ready timeout.
@@ -325,6 +327,12 @@ public final class Bma253Tuner {
                     if (p.length < 3) return;
                     listener.onRotation(Integer.parseInt(p[1]), "ok".equals(p[2]),
                         p.length > 3 ? Integer.parseInt(p[3]) : Integer.parseInt(p[1]));
+                    return;
+                case "temp":
+                    if (p.length >= 2) listener.onCpuTemperature(Integer.parseInt(p[1]) / 1000.0);
+                    return;
+                case "temp-unavailable":
+                    listener.onCpuTemperature(null);
                     return;
                 case "rotation-restored":
                     listener.onRotationRestored();
