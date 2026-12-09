@@ -14,6 +14,7 @@ Install link: <https://kiosksatellite.com/redirect/plugin/?repository=TRusselo/l
 - **Screen-touch filter**: ignores taps caused by pressing the screen (on by default, needs root)
 - **Motion gesture triggers** (`Slam`, `Shake`, `Face down`, `Left side`, `Right side`), with taps caused by a slam or shake ignored (on by default, needs root)
 - **Cover top trigger**: hold a hand on or just over the top edge for about a second (proximity sensor, no root needed)
+- **CPU temperature** as a Home Assistant sensor and an Overview tile (on by default, needs root)
 - **Screen rotation**: stand the clock on a chosen side and the screen turns to portrait; back on its base it returns to landscape (off by default, needs root)
 - **Configurable tap timing window** (`150–1000 ms`, default `450 ms`) for detecting 2nd and 3rd taps
 - **Live Tap Tester** on the plugin settings page showing `Tap Detected: Single`, `Double`, or `Triple` with inter-tap timing
@@ -106,9 +107,22 @@ Turn on **Rotate screen when stood on its side** and pick **Left side down** or 
 - The plugin sets Android's rotation through root (`accelerometer_rotation 0`, `user_rotation 1` for landscape, `2` for left side down, `0` for right side down) and puts back the values it found when rotation is turned off or the plugin stops.
 - With Kiosk Satellite on Automatic and rotation off, Android decides the orientation itself. Clocks set up with the root/KS installer stay in landscape; if yours comes up in portrait, set Kiosk Satellite back to Landscape when you don't use rotation.
 
+## CPU Temperature
+
+Kiosk Satellite normally shows a Temp tile on its Overview, but on this clock it can't read the temperature: the kernel exposes it, but SELinux lets only root read it. With **Publish CPU temperature** on (the default), the root helper reads it every 30 seconds and the plugin publishes:
+
+- a **CPU temperature** sensor (°C, device class `temperature`, state class `measurement`) for Home Assistant, for example to alert on overheating, and
+- a **Temp** tile on the Kiosk Satellite Overview, which turns to a warning at 80 °C.
+
+Notes:
+- It is the processor's temperature (`mtktscpu` thermal zone), not the room's. The clock has no room temperature sensor. A busy clock runs at 60–70 °C, an idle one around 40 °C.
+- The other zones are left out: `mtktspmic` (the power chip) just follows the CPU, and `mtktswmt` (the Wi-Fi/Bluetooth chip) always reads 0.
+- Without root the sensor shows no data and there is no tile.
+- Requested in [lenovo-clock-ha-kiosk#15](https://github.com/TRusselo/lenovo-clock-ha-kiosk/issues/15).
+
 ## Enabling Root (SU)
 
-Tap detection works out of the box at stock Lenovo sensitivity (`375 mg`, level `7`) without root. Root (SU) is needed to change the sensitivity, for the screen-touch filter, motion gestures and screen rotation. Shizuku is not used.
+Tap detection works out of the box at stock Lenovo sensitivity (`375 mg`, level `7`) without root. Root (SU) is needed to change the sensitivity, for the screen-touch filter, motion gestures, screen rotation and the CPU temperature. Shizuku is not used.
 
 The plugin runs one small root helper while it is enabled (one Magisk "granted" toast per start). It keeps your sensitivity applied, restores it if Lenovo's Things app resets the chip, reports screen touches and detects motion gestures. It exits when the plugin stops.
 

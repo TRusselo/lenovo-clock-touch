@@ -3,11 +3,11 @@
   "apiVersion": 1,
   "id": "lenovo-clock-touch",
   "name": "Lenovo Clock Touch",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "minAndroidSdk": 26,
   "minAppVersion": "2026.11.25",
   "entryClass": "lenovotouch.LenovoClockTouchPlugin",
-  "description": "Exposes taps, slams, shakes and position changes (face down, left side, right side), covering the top detected by the Lenovo Smart Clock Gen 1 accelerometer (Bosch BMA253) as Kiosk Satellite gesture triggers, with configurable tap sensitivity, screen rotation when stood on a side, multi-tap timing, a screen-touch filter, and a live tester. Configure actions in Settings > Gestures > Add Gesture > Plugin Trigger.",
+  "description": "Exposes taps, slams, shakes and position changes (face down, left side, right side), covering the top detected by the Lenovo Smart Clock Gen 1 accelerometer (Bosch BMA253) as Kiosk Satellite gesture triggers, with configurable tap sensitivity, screen rotation when stood on a side, multi-tap timing, a screen-touch filter a live tester, and the CPU temperature as a Home Assistant sensor. Configure actions in Settings > Gestures > Add Gesture > Plugin Trigger.",
   "author": "TRusselo",
   "license": "MIT",
   "capabilities": [
@@ -152,6 +152,14 @@
         "key": "screenRotation",
         "equals": true
       }
+    },
+    {
+      "key": "cpuTemperature",
+      "type": "boolean",
+      "title": "Publish CPU temperature",
+      "group": "Temperature",
+      "default": true,
+      "description": "Needs root. Publishes the clock's CPU temperature every 30 s as a Home Assistant temperature sensor and a Temp tile on the Overview (Kiosk Satellite can't read it on this clock). It is the processor's temperature, not the room's."
     },
     {
       "key": "pauseGesturesInTester",

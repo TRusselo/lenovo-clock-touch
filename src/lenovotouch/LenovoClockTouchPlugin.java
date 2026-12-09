@@ -170,6 +170,7 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
         applyRecognizerSettings();
         scheduleRootUpdate();
         applyCoverSetting();
+        if (!cpuTemperature()) publishCpuTemperature(null);
     }
 
     @Override
@@ -509,8 +510,8 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
         boolean wantTouch = ignoreScreenTouches();
         // Rotation needs the accelerometer too, even with motion gestures off.
         boolean wantMotion = motionGestures() || screenRotation();
-        boolean wantRoot = !level.isStock() || wantTouch || wantMotion;
-        String rootKey = level.level + "/" + wantTouch + "/" + wantMotion;
+        boolean wantRoot = !level.isStock() || wantTouch || wantMotion || cpuTemperature();
+        String rootKey = level.level + "/" + wantTouch + "/" + wantMotion + "/" + cpuTemperature();
         Bma253Tuner.MotionConfig motion = motionConfig();
         Bma253Tuner current = tuner;
 
@@ -715,6 +716,7 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
             setHelperWatchesTouch(false);
             touchGuard.reset();
             rootFailedFor = rootKey;
+            publishCpuTemperature(null); // no root: "No data", no tile
             motionStatus = !motionGestures() ? ""
                 : rootDenied ? "Motion gestures need root"
                 : "Motion gestures off (" + message + ")";
@@ -806,6 +808,12 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
         @Override
         public void onRotationRestored() {
             log("Android rotation settings restored");
+        }
+
+        @Override
+        public void onCpuTemperature(Double celsius) {
+            if (stopping) return;
+            publishCpuTemperature(celsius);
         }
 
         @Override
@@ -941,6 +949,55 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
         TapRecognizer rec = recognizer;
         if (rec != null) rec.reset();
         fireGesture("coverTop", "Cover top");
+    }
+
+    // --- CPU temperature (root helper reads the mtktscpu thermal zone) ---
+
+    static final double TEMP_WARN_C = 80.0;
+    private volatile boolean tempPublished;
+
+    private boolean cpuTemperature() {
+        Object v = settings.get("cpuTemperature");
+        return !(v instanceof Boolean) || (Boolean) v;
+    }
+
+    static Map<String, Object> temperatureMetadata() {
+        Map<String, Object> m = new java.util.LinkedHashMap<>();
+        m.put("unit", "°C");
+        m.put("deviceClass", "temperature");
+        m.put("stateClass", "measurement");
+        m.put("accuracyDecimals", 1);
+        return m;
+    }
+
+    static String formatTemperatureTile(double celsius) {
+        return String.format(Locale.US, "%.0f °C", celsius);
+    }
+
+    /** Publishes the HA sensor and the Overview tile, or removes them when the setting is off. */
+    private void publishCpuTemperature(Double celsius) {
+        PluginHost h = host;
+        if (h == null || stopping) return;
+        try {
+            if (!cpuTemperature()) {
+                if (tempPublished) {
+                    tempPublished = false;
+                    h.removeSensor("cpu_temperature");
+                    h.removeStatusTile("cpu_temp");
+                }
+                return;
+            }
+            tempPublished = true;
+            h.publishSensor("cpu_temperature", "CPU temperature", temperatureMetadata(), celsius);
+            if (celsius == null) {
+                h.removeStatusTile("cpu_temp");
+            } else {
+                h.publishStatusTile("cpu_temp", "Temp", celsius >= TEMP_WARN_C ? "warn" : "on",
+                    formatTemperatureTile(celsius));
+            }
+        } catch (Throwable t) {
+            // Older Kiosk Satellite without numeric sensors or tiles.
+        }
     }
 
     private boolean motionGestures() {
