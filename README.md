@@ -6,6 +6,20 @@ A [Kiosk Satellite](https://kiosksatellite.com) plugin for the **Lenovo Smart Cl
 
 Install link: <https://kiosksatellite.com/redirect/plugin/?repository=TRusselo/lenovo-clock-touch>
 
+## Works on both of the clock's systems
+
+One plugin, the same triggers and settings. It finds out by itself which system the clock runs.
+
+| | Lenovo's system (stock, or with the root/KS installer) | LineageOS for the clock |
+|---|---|---|
+| Taps | Lenovo's own app, no root | The system's touch service, no root |
+| Sensitivity, screen-touch filter, CPU temperature | Root helper | The system's touch service, no root |
+| Slam, shake, positions | Root helper | Android's motion sensor, no root |
+| Cover top | Proximity sensor, no root | Proximity sensor, no root |
+| Screen rotation | Root helper | Android's own **Auto-rotate screen** |
+
+Wherever this page says something needs root, that is about Lenovo's system. LineageOS support is new in 0.6.0 and has not been tried on a clock yet.
+
 ## Features
 
 - **Single, Double, and Triple tap gesture triggers** (`Single tap`, `Double tap`, `Triple tap`)
@@ -105,6 +119,7 @@ Turn on **Rotate screen when stood on its side** and pick **Left side down** or 
 - The chosen side's gesture trigger stays in the Gestures list (plugin triggers are fixed in the manifest) but doesn't fire while rotation is on.
 - The clock installer (`lck`) locks landscape the same way (`accelerometer_rotation 0`, `user_rotation 1`), so Kiosk Satellite on Automatic plus this plugin stays in landscape when the clock is upright.
 - The plugin sets Android's rotation through root (`accelerometer_rotation 0`, `user_rotation 1` for landscape, `2` for left side down, `0` for right side down) and puts back the values it found when rotation is turned off or the plugin stops.
+- **On LineageOS** this setting does nothing: turn on **Settings > Display > Auto-rotate screen** in Android instead. It follows either side, and both sides' triggers keep firing.
 - With Kiosk Satellite on Automatic and rotation off, Android decides the orientation itself. Clocks set up with the root/KS installer stay in landscape; if yours comes up in portrait, set Kiosk Satellite back to Landscape when you don't use rotation.
 
 ## CPU Temperature
@@ -121,6 +136,8 @@ Notes:
 - Requested in [lenovo-clock-ha-kiosk#15](https://github.com/TRusselo/lenovo-clock-ha-kiosk/issues/15).
 
 ## Enabling Root (SU)
+
+Only for Lenovo's system. LineageOS for the clock needs no root.
 
 Tap detection works out of the box at stock Lenovo sensitivity (`375 mg`, level `7`) without root. Root (SU) is needed to change the sensitivity, for the screen-touch filter, motion gestures, screen rotation and the CPU temperature. Shizuku is not used.
 
