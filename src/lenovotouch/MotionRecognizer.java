@@ -57,15 +57,21 @@ public final class MotionRecognizer {
     static final long MAX_SAMPLE_GAP_MS = 250;
     /**
      * Slams and shakes start with the clock lifted or tilted: in the 500 ms before the hit |a| drops
-     * under 0.75 g or gravity swings more than 25 degrees. Taps (even 2.2 g ones) hit a clock at rest.
+     * under 0.75 g or gravity swings more than 25 degrees, for {@link #LIFTED_SAMPLES} samples in a
+     * row. Taps (even 2.2 g ones) hit a clock at rest. It rings after a firm one, which looks the same
+     * for up to 3 samples, or 6 where the next tap comes on top, and must not make a double or triple tap
+     * a slam. The recorded pick-ups before a slam last 12 samples or more.
      * The last 40 ms are left out because a tap's own leading edge can dip there.
      */
     static final long PRE_WINDOW_MS = 500;
     static final long PRE_SKIP_MS = 40;
     static final double PRE_LOW_G = 0.75;
     static final double PRE_TILT_DEGREES = 25.0;
+    static final int LIFTED_SAMPLES = 7;
+    /** After a pick-up within a burst, this much is the landing, even where the first jerk was harder. */
+    static final double LANDING_G = 1.5;
     /** Samples in a row pointing away from the last rest position before it counts as being moved. */
-    static final int TURNED_SAMPLES = 5;
+    static final int TURNED_SAMPLES = 7;
     private int turnedRun;
 
     public enum Pose {
@@ -224,8 +230,8 @@ public final class MotionRecognizer {
 
         // Strong motion: report at once (rate limited) so taps it caused can be dropped.
         // A burst can start with the hand's jerk on a resting clock and only then lift it, so a later
-        // big peak in the same burst gets its own look back.
-        boolean unsettled = inBurst ? (burstUnsettled || (mag >= slamG && liftedBefore(t))) : liftedBefore(t);
+        // landing in the same burst gets its own look back.
+        boolean unsettled = inBurst ? (burstUnsettled || (mag >= LANDING_G && liftedBefore(t))) : liftedBefore(t);
         if (inBurst) burstUnsettled = unsettled;
         double[] restDir = normalize(gravity.clone());
         double cosRest = mag < 1e-6 ? 1.0 : (x * restDir[0] + y * restDir[1] + z * restDir[2]) / mag;
@@ -237,7 +243,8 @@ public final class MotionRecognizer {
 
         // Turned away from where it last rested: on its way to, or just set down in, another
         // position. Setting the clock back down trips the tap interrupt, often gently.
-        // A tap knocks the direction about for up to ~3 samples, so it takes TURNED_SAMPLES in a row.
+        // A tap knocks the direction about for up to ~3 samples, two of them for 6, so it takes
+        // TURNED_SAMPLES in a row.
         if (mag > 0.3 && cosRest < Math.cos(Math.toRadians(PRE_TILT_DEGREES))) turnedRun++; else turnedRun = 0;
         boolean turnedAway = turnedRun >= TURNED_SAMPLES;
         boolean strong = turnedAway || (unsettled && (mag >= slamG || (!inBurst && dev > EXCURSION_G)));
@@ -358,12 +365,14 @@ public final class MotionRecognizer {
     /** True if the clock was lifted or tilted in the {@link #PRE_WINDOW_MS} before {@code t}. */
     private boolean liftedBefore(long t) {
         double cosTilt = Math.cos(Math.toRadians(PRE_TILT_DEGREES));
+        int run = 0;
         for (int i = 0; i < histSize; i++) {
             int k = (histHead - 1 - i + HISTORY) % HISTORY;
             long age = t - histT[k];
             if (age > PRE_WINDOW_MS) break;
             if (age < PRE_SKIP_MS) continue;
-            if (histMag[k] < PRE_LOW_G || histCos[k] < cosTilt) return true;
+            if (histMag[k] < PRE_LOW_G || histCos[k] < cosTilt) run++; else run = 0;
+            if (run >= LIFTED_SAMPLES) return true;
         }
         return false;
     }

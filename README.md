@@ -18,7 +18,7 @@ One plugin, the same triggers and settings. It finds out by itself which system 
 | Cover top | Proximity sensor, no root | Proximity sensor, no root |
 | Screen rotation | Root helper | Android's own **Auto-rotate screen** |
 
-Wherever this page says something needs root, that is about Lenovo's system. LineageOS support is new in 0.6.0 and has not been tried on a clock yet.
+Wherever this page says something needs root, that is about Lenovo's system. LineageOS support is new in 0.6.0. Use 0.6.1 or newer: 0.6.0 often took firm double and triple taps for the clock being moved.
 
 ## Features
 

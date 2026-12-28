@@ -28,6 +28,53 @@ public final class MotionRecognizerTest {
         testLiveReplay();
         testMotionGuard();
         testSetBackUpright();
+        testFirmTapsInARow();
+    }
+
+    /**
+     * Two and three firm taps in a row, put together from three recorded ones (2.0 to 2.9 g). The clock
+     * rings after each, and that must not pass for being picked up before the next.
+     */
+    private static void testFirmTapsInARow() throws Exception {
+        List<List<double[]>> taps = new ArrayList<>();
+        for (long start : new long[] { 12600, 15060, 38140 }) {
+            List<double[]> tap = new ArrayList<>();
+            try (BufferedReader in = new BufferedReader(new FileReader("tests/fixtures/motion-live-2026-11-29.csv"))) {
+                String line;
+                while ((line = in.readLine()) != null) {
+                    if (line.startsWith("#") || line.startsWith("t_ms")) continue;
+                    String[] p = line.split(",");
+                    long t = Long.parseLong(p[0]);
+                    if (t < start || t > start + 260) continue;
+                    tap.add(new double[] { t - start, Integer.parseInt(p[1]) / 1000.0,
+                        Integer.parseInt(p[2]) / 1000.0, Integer.parseInt(p[3]) / 1000.0 });
+                }
+            }
+            assert tap.size() >= 10 : start + ": " + tap.size();
+            taps.add(tap);
+        }
+        for (long gap = 140; gap <= 600; gap += 20) {
+            for (int first = 0; first < 3; first++) {
+                for (int count = 2; count <= 3; count++) {
+                    Recorder rec = new Recorder();
+                    MotionRecognizer r = new MotionRecognizer(rec);
+                    long t = feed(r, 0, 1500, 0.92, -0.01, 0.385);
+                    for (int i = 0; i < count; i++) {
+                        long begin = t;
+                        for (double[] s : taps.get((first + i) % 3)) {
+                            if (s[0] >= gap) break;
+                            t = begin + (long) s[0];
+                            r.onSample(t, s[1], s[2], s[3]);
+                        }
+                        t = feed(r, t + 20, begin + gap - t - 20, 0.92, -0.01, 0.385);
+                    }
+                    feed(r, t, 1500, 0.92, -0.01, 0.385);
+                    String what = count + " taps, " + gap + " ms apart, from " + first + ": ";
+                    assert rec.strong.isEmpty() : what + "strong at " + rec.strong;
+                    assert rec.events.equals(java.util.Arrays.asList(":upright(initial)")) : what + rec.events;
+                }
+            }
+        }
     }
 
     /** Setting the clock back on its base trips the tap interrupt; it must count as motion, not a tap. */
