@@ -2,7 +2,6 @@
 package lenovotouch;
 
 import android.content.Context;
-import android.os.SystemClock;
 import android.view.View;
 import java.text.SimpleDateFormat;
 import java.util.Date;
@@ -31,6 +30,10 @@ import me.jxl.kiosk.plugins.PluginHost;
  *   <li>Provides a live Tap Tester readout on the settings page.</li>
  * </ul>
  *
+ * <p>That is Lenovo's system. On LineageOS for the clock (see {@link ClockSystem}) there is no root and
+ * no Lenovo app: {@link ClockService} and {@link MotionFeed} take their place, and everything after
+ * them (counting taps, the filters, triggers and settings) is the same.
+ *
  * <p>Threads: {@code worker} runs tap timing and the SparrowService connection and never blocks.
  * {@code rootWorker} runs anything that can block on su or the helper process.
  */
@@ -45,6 +48,15 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
     /** How long a triple tap waits for a late touch report before firing, while the filter is on. */
     static final long TRIPLE_TAP_GRACE_MS = TouchGuard.DEFAULT_MARGIN_MS / 2;
 
+    private static final String SERVICE_MISSING = "The clock's touch service is not answering; trying again";
+
+    private final ClockSystem system;
+    /** LineageOS: the touch service and the motion sensor. {@code null} on Lenovo's system. */
+    private ClockService service;
+    private MotionFeed motionFeed;
+    private ClockSystem.MotionSource motionSource;
+    private volatile boolean noContext;
+
     private volatile PluginHost host;
     private volatile boolean stopping;
     private final Map<String, Object> settings = new ConcurrentHashMap<>();
@@ -57,8 +69,9 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
     private final TouchGuard touchGuard = new TouchGuard();
     private final MotionGuard motionGuard = new MotionGuard();
     private final CoverRecognizer cover = new CoverRecognizer(t -> onCoverDetected());
-    private volatile ProximityWatcher proximity;
+    private volatile ClockSystem.Proximity proximity;
     private volatile Context appContext;
+    private volatile boolean haveContext;
     private volatile String coverStatus = "";
 
     private volatile boolean sparrowConnected;
@@ -87,6 +100,14 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
     private final AtomicInteger detectedCounter = new AtomicInteger();
     private final AtomicInteger ignoredCounter = new AtomicInteger();
 
+    public LenovoClockTouchPlugin() {
+        this(new AndroidClockSystem());
+    }
+
+    LenovoClockTouchPlugin(ClockSystem system) {
+        this.system = system;
+    }
+
     @Override
     public void start(PluginHost host, Map<String, Object> initial) {
         this.host = host;
@@ -111,6 +132,9 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
         this.cover.reset();
         this.coverStatus = "";
         this.appContext = null;
+        this.haveContext = false;
+        this.noContext = false;
+        if (system.isLineage()) sparrowStatus = "Connecting to the clock's touch service...";
         this.rotationStatus = "";
         this.requestedRotation = -1;
 
@@ -187,6 +211,8 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
             settingsPageOpen = open;
             Bma253Tuner t = tuner;
             if (t != null) t.setStreaming(open && helperWatchesMotion);
+            MotionFeed m = motionFeed();
+            if (m != null) m.setStreaming(open);
             if (open) {
                 publishText("tap_tester", "Tap tester", TESTER_IDLE);
                 publishSensorStatus();
@@ -203,6 +229,17 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
 
     /** "Set current position as upright": asks the helper for the still gravity vector and saves it. */
     private void setUprightFromCurrent(String run) {
+        if (system.isLineage()) {
+            MotionFeed m = motionFeed();
+            if (m == null) {
+                setupResult(run, "error", "Motion gestures need to be on and running.");
+                return;
+            }
+            pendingUprightRun = run;
+            setupResult(run, "running", "Hold the clock still...");
+            m.capture();
+            return;
+        }
         Bma253Tuner t = tuner;
         if (t == null || !helperWatchesMotion) {
             setupResult(run, "error", "Motion gestures need to be on and running (they need root).");
@@ -241,6 +278,15 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
         if (client != null) {
             client.stop();
         }
+        ClockService s;
+        synchronized (this) {
+            s = service;
+            service = null;
+        }
+        if (s != null) {
+            s.stop();
+        }
+        stopMotion();
         // Stop the root helper first: it also unblocks a rootWorker task waiting on su.
         Bma253Tuner t = tuner;
         tuner = null;
@@ -278,7 +324,7 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
                     ScheduledExecutorService exec = worker;
                     if (exec != null && !stopping) {
                         try {
-                            exec.execute(() -> connectSparrow(appCtx));
+                            exec.execute(() -> onContext(appCtx));
                         } catch (RuntimeException ignored) {
                             // Plugin is stopping.
                         }
@@ -308,25 +354,42 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
         }
     }
 
-    private void retryConnectIfNeeded() {
-        if (stopping) return;
+    void retryConnectIfNeeded() {
+        if (stopping || haveContext) return;
         synchronized (this) {
             if (sparrowClient != null) return;
         }
         int attempts = connectAttempts.get();
+        if (attempts >= MAX_CONNECT_ATTEMPTS && system.isLineage()) {
+            // Taps don't need one, only the sensors do.
+            noContext = true;
+            scheduleRootUpdate();
+            return;
+        }
         if (attempts >= MAX_CONNECT_ATTEMPTS) {
             sparrowStatus = "Could not get an Android context from Kiosk Satellite; disable and re-enable the plugin";
             publishSensorStatus();
             updateHostStatus();
             return;
         }
-        log("SparrowService not connected yet; retrying context overlay (attempt " + (attempts + 1) + ")");
+        log("No Android context yet; retrying the overlay (attempt " + (attempts + 1) + ")");
         acquireContextAndConnect();
     }
 
-    private synchronized void connectSparrow(Context appContext) {
-        this.appContext = appContext;
+    void onContext(Context context) {
+        synchronized (this) {
+            appContext = context;
+            haveContext = true;
+        }
         applyCoverSetting();
+        if (system.isLineage()) {
+            scheduleRootUpdate();
+        } else {
+            connectSparrow(context);
+        }
+    }
+
+    private synchronized void connectSparrow(Context appContext) {
         if (stopping || sparrowClient != null || worker == null) return;
         sparrowClient = new SparrowTapClient(appContext, worker, new SparrowTapClient.Callback() {
             @Override
@@ -506,6 +569,10 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
     /** Runs on rootWorker. Starts, updates or stops the helper to match the settings. */
     private void updateRootHelper() {
         if (stopping) return;
+        if (system.isLineage()) {
+            updateService();
+            return;
+        }
         Bma253Sensitivity.Level level = Bma253Sensitivity.forLevel(sensitivityLevel());
         boolean wantTouch = ignoreScreenTouches();
         // Rotation needs the accelerometer too, even with motion gestures off.
@@ -585,6 +652,139 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
         }
     }
 
+    // --- LineageOS: the touch service and Android's motion sensor ---
+
+    /** Runs on rootWorker. Starts the service's client and the motion sensor, and brings both up to date. */
+    private void updateService() {
+        Bma253Sensitivity.Level level = Bma253Sensitivity.forLevel(sensitivityLevel());
+        boolean wantTouch = ignoreScreenTouches();
+        ClockService s;
+        synchronized (this) {
+            if (stopping || worker == null) return;
+            if (service == null) {
+                service = new ClockService(system, worker, new ServiceListener());
+                service.configure(level, wantTouch);
+                service.start();
+            }
+            s = service;
+        }
+        if (!wantTouch) {
+            setHelperWatchesTouch(false);
+            touchGuard.reset();
+            touchStatus = "";
+        } else if (!helperWatchesTouch && touchStatus.isEmpty()) {
+            touchStatus = "Screen-touch filter starting...";
+        }
+        s.configure(level, wantTouch);
+        updateMotion();
+        rotationStatus = screenRotation() ? "Android turns the screen on this system (Settings > Display > Auto-rotate screen)" : "";
+        publishSensorStatus();
+        updateHostStatus();
+    }
+
+    private void updateMotion() {
+        if (!motionGestures()) {
+            stopMotion();
+            motionStatus = "";
+            return;
+        }
+        synchronized (this) {
+            if (stopping) return;
+            if (motionSource != null) {
+                motionFeed.configure(motionConfig());
+                return;
+            }
+            if (!haveContext) {
+                motionStatus = noContext ? "Motion gestures unavailable (disable and re-enable the plugin)" : "Motion gestures starting...";
+                return;
+            }
+            MotionFeed feed = new MotionFeed(new ServiceListener());
+            feed.configure(motionConfig());
+            feed.setStreaming(settingsPageOpen);
+            motionSource = system.motion(appContext, feed);
+            motionFeed = motionSource == null ? null : feed;
+            helperWatchesMotion = motionSource != null;
+            motionStatus = motionSource != null ? "Motion gestures on" : "Motion gestures unavailable (no motion sensor)";
+        }
+        applyTapGrace();
+    }
+
+    private synchronized MotionFeed motionFeed() {
+        return motionFeed;
+    }
+
+    private void stopMotion() {
+        synchronized (this) {
+            if (motionSource == null) return;
+            motionSource.stop();
+            motionSource = null;
+            motionFeed = null;
+            helperWatchesMotion = false;
+        }
+        motionGuard.reset();
+        applyTapGrace();
+    }
+
+    /** What the touch service and the motion feed tell. Motion is handled as on Lenovo's system. */
+    private final class ServiceListener extends TunerListener implements ClockService.Listener {
+        ServiceListener() {
+            super(true, "");
+        }
+
+        @Override
+        public void onConnected() {
+            if (stopping) return;
+            sparrowConnected = true;
+            sparrowStatus = "Connected (touch service, BMA253)";
+            log("Connected to the clock's touch service");
+            publishSensorStatus();
+            updateHostStatus();
+        }
+
+        @Override
+        public void onDisconnected() {
+            if (stopping) return;
+            sparrowConnected = false;
+            sparrowStatus = SERVICE_MISSING;
+            setHelperWatchesTouch(false);
+            touchGuard.reset(); // a finger it told of may be gone by the time it is back
+            touchStatus = ignoreScreenTouches() ? "Screen-touch filter waiting" : "";
+            publishCpuTemperature(null);
+            log(SERVICE_MISSING);
+            publishSensorStatus();
+            updateHostStatus();
+        }
+
+        @Override
+        public void onTap() {
+            onRawTap(0, system.now());
+        }
+
+        @Override
+        public void onApplied(Bma253Sensitivity.Level level, boolean wrote) {
+            if (stopping) return;
+            lastHelperError = null;
+            tuningStatus = level.summary();
+            publishSensorStatus();
+        }
+
+        @Override
+        public void onError(String message) {
+            if (stopping) return;
+            tuningStatus = message + "; sensitivity may not be applied, trying again";
+            if (!message.equals(lastHelperError)) {
+                lastHelperError = message;
+                log("Touch service: " + message);
+            }
+            publishSensorStatus();
+        }
+
+        @Override
+        public void onTouchAvailable(boolean available, String detail) {
+            if (ignoreScreenTouches()) super.onTouchAvailable(available, detail);
+        }
+    }
+
     private void stopTuner(Bma253Tuner t) {
         t.stop();
         if (tuner == t) tuner = null;
@@ -606,7 +806,7 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
      */
     private void applyRotation() {
         Bma253Tuner t = tuner;
-        if (t == null || stopping) return;
+        if (t == null || stopping) return; // none on LineageOS, where Android turns the screen
         if (!screenRotation()) {
             if (requestedRotation != -1) {
                 requestedRotation = -1;
@@ -624,7 +824,7 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
 
     /** With rotation on, the chosen side turns the screen instead of firing its trigger. */
     private boolean poseUsedForRotation(MotionRecognizer.Pose pose) {
-        return screenRotation() && pose == RotationPolicy.side(settings.get("rotationSide"));
+        return !system.isLineage() && screenRotation() && pose == RotationPolicy.side(settings.get("rotationSide"));
     }
 
     private boolean screenRotation() {
@@ -652,7 +852,7 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
         }
     }
 
-    private final class TunerListener implements Bma253Tuner.Listener {
+    private class TunerListener implements Bma253Tuner.Listener {
         private final boolean watchTouch;
         private final String rootKey;
 
@@ -705,7 +905,7 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
 
         @Override
         public void onTouch(boolean down) {
-            touchGuard.onTouch(down, SystemClock.elapsedRealtime());
+            touchGuard.onTouch(down, system.now());
         }
 
         @Override
@@ -844,6 +1044,8 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
             }
             Bma253Tuner tu = tuner;
             if (tu != null) tu.sendMotion(motionConfig());
+            MotionFeed m = motionFeed();
+            if (m != null) m.configure(motionConfig());
             setupResult(run, "success", String.format(Locale.US,
                 "Saved this position as Upright (%.2f, %.2f, %.2f g).",
                 gravityMg[0] / 1000.0, gravityMg[1] / 1000.0, gravityMg[2] / 1000.0));
@@ -893,7 +1095,7 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
 
     private synchronized void applyCoverSetting() {
         if (stopping) return;
-        Context ctx = appContext;
+        boolean ready = haveContext;
         if (!coverGesture()) {
             stopProximity();
             if (!coverStatus.isEmpty()) {
@@ -902,15 +1104,15 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
             }
             return;
         }
-        if (proximity != null || ctx == null) return;
-        ProximityWatcher w = new ProximityWatcher(new ProximityWatcher.Listener() {
+        if (proximity != null || !ready) return;
+        ClockSystem.Proximity w = system.proximity(new ProximityWatcher.Listener() {
             @Override
             public void onProximity(long tMs, float counts) {
                 if (stopping) return;
                 cover.onReading(tMs, counts);
-                ProximityWatcher pw = proximity;
+                ClockSystem.Proximity pw = proximity;
                 if (pw != null) {
-                    pw.postDelayed(() -> cover.onIdle(android.os.SystemClock.elapsedRealtime()),
+                    pw.postDelayed(() -> cover.onIdle(system.now()),
                         CoverRecognizer.STILL_NEAR_MS + 50);
                 }
                 if (settingsPageOpen) {
@@ -928,7 +1130,7 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
         });
         proximity = w;
         try {
-            w.start(ctx);
+            w.start(appContext);
         } catch (Throwable t) {
             proximity = null;
             coverStatus = "Cover top unavailable (" + t.getMessage() + ")";
@@ -937,7 +1139,7 @@ public final class LenovoClockTouchPlugin implements KioskPlugin {
     }
 
     private synchronized void stopProximity() {
-        ProximityWatcher w = proximity;
+        ClockSystem.Proximity w = proximity;
         proximity = null;
         if (w != null) w.stop();
         cover.reset();

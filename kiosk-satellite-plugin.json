@@ -3,7 +3,7 @@
   "apiVersion": 1,
   "id": "lenovo-clock-touch",
   "name": "Lenovo Clock Touch",
-  "version": "0.5.0",
+  "version": "0.6.2",
   "minAndroidSdk": 26,
   "minAppVersion": "2026.11.25",
   "entryClass": "lenovotouch.LenovoClockTouchPlugin",
@@ -64,7 +64,7 @@
       "min": 1,
       "max": 10,
       "step": 1,
-      "description": "1 = firmest tap, 10 = lightest tap (7 = stock 375 mg). Needs root for anything but 7. Single tap can also fire by accident (bumps, a hard screen press), so map it only to something harmless."
+      "description": "1 = firmest tap, 10 = lightest tap (7 = stock 375 mg). On Lenovo's system anything but 7 needs root. Single tap can also fire by accident (bumps, a hard screen press), so map it only to something harmless."
     },
     {
       "key": "tapWindowMs",
@@ -84,7 +84,7 @@
       "title": "Ignore taps from touching the screen",
       "group": "Tap Detection",
       "default": true,
-      "description": "Needs root. A firm press on the screen can also register as a tap; this ignores taps while the screen is touched and for 300 ms after."
+      "description": "Needs root on Lenovo's system. A firm press on the screen can also register as a tap; this ignores taps while the screen is touched and for 300 ms after."
     },
     {
       "key": "motionGestures",
@@ -92,7 +92,7 @@
       "title": "Motion gestures",
       "group": "Motion Gestures",
       "default": true,
-      "description": "Needs root. Slam, Shake, Face down, Left side and Right side triggers. Taps caused by a slam or shake are ignored."
+      "description": "Needs root on Lenovo's system. Slam, Shake, Face down, Left side and Right side triggers. Taps caused by a slam or shake are ignored."
     },
     {
       "key": "slamStrength",
@@ -128,7 +128,7 @@
       "title": "Cover top gesture",
       "group": "Cover Top",
       "default": true,
-      "description": "Hold a hand on or just over the top edge (within about 2 cm) for about a second to fire Cover top, for example to snooze an alarm. Uses the light/proximity sensor in the top edge; no root needed. Waving doesn't work: the sensor only reports every 0.6 s."
+      "description": "Hold a hand on or just over the top edge (within about 2 cm) for about a second to fire Cover top, for example to snooze an alarm. Uses the light/proximity sensor in the top edge; no root needed. Waving doesn't work: the sensor is only read every 0.6 s."
     },
     {
       "key": "screenRotation",
@@ -136,7 +136,7 @@
       "title": "Rotate screen when stood on its side",
       "group": "Screen Rotation",
       "default": false,
-      "description": "Needs root, and Kiosk Satellite's Screen orientation set to Automatic (Settings > Screen). Standing the clock on the chosen side turns the screen to portrait; back on its base it returns to landscape. That side's gesture trigger stays in the Gestures list but no longer fires."
+      "description": "Lenovo's system only (on LineageOS use Android's Auto-rotate screen). Needs root and Kiosk Satellite's Screen orientation on Automatic. On the chosen side the screen turns to portrait, back on its base to landscape. That side's gesture trigger no longer fires."
     },
     {
       "key": "rotationSide",
@@ -159,7 +159,7 @@
       "title": "Publish CPU temperature",
       "group": "Temperature",
       "default": true,
-      "description": "Needs root. Publishes the clock's CPU temperature every 30 s as a Home Assistant temperature sensor and a Temp tile on the Overview (Kiosk Satellite can't read it on this clock). It is the processor's temperature, not the room's."
+      "description": "Needs root on Lenovo's system. Publishes the clock's CPU temperature every 30 s as a Home Assistant temperature sensor and a Temp tile on the Overview (Kiosk Satellite can't read it on this clock). It is the processor's temperature, not the room's."
     },
     {
       "key": "pauseGesturesInTester",
