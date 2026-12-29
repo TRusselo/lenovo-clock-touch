@@ -4,7 +4,7 @@ package lenovotouch;
 /**
  * Motion gestures from Android's accelerometer, for LineageOS on the clock. It reports the same as the
  * root helper's {@link MotionWatcher} does on Lenovo's system, with the same {@link MotionRecognizer}.
- * That ROM's accelerometer keeps the chip's axes.
+ * Its readings are on the chip's axes ({@link ClockSystem.MotionSource#toChip}).
  */
 final class MotionFeed implements ClockSystem.MotionSource.Listener, MotionRecognizer.Listener {
     private static final double GRAVITY = 9.80665;

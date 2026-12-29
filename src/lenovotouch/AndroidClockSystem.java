@@ -82,7 +82,7 @@ final class AndroidClockSystem implements ClockSystem {
         SensorEventListener events = new SensorEventListener() {
             @Override
             public void onSensorChanged(SensorEvent e) {
-                listener.onMotion(e.timestamp / 1_000_000L, e.values[0], e.values[1], e.values[2]);
+                MotionSource.toChip(e.values, listener, e.timestamp / 1_000_000L);
             }
 
             @Override

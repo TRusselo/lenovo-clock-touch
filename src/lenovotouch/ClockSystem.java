@@ -31,6 +31,11 @@ interface ClockSystem extends ClockService.Connector {
             void onMotion(long tMs, float x, float y, float z);
         }
 
+        /** LineageOS reports the clock's axes, with its panel on its side. Tells the same reading on the chip's. */
+        static void toChip(float[] v, Listener listener, long tMs) {
+            listener.onMotion(tMs, v[1], -v[0], v[2]);
+        }
+
         void stop();
     }
 
