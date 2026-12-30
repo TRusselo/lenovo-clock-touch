@@ -6,6 +6,8 @@ A [Kiosk Satellite](https://kiosksatellite.com) plugin for the **Lenovo Smart Cl
 
 Install link: <https://kiosksatellite.com/redirect/plugin/?repository=TRusselo/lenovo-clock-touch>
 
+[<img src="https://github.com/user-attachments/assets/2d889b1b-d810-42e5-834c-73a92b9e0966" width="25%">](https://buymeacoffee.com/hfaumogyb)   
+
 ## Works on both of the clock's systems
 
 One plugin, the same triggers and settings. It finds out by itself which system the clock runs.
